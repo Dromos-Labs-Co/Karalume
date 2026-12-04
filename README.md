@@ -62,12 +62,19 @@
 
 ## 🚀 Getting started
 
-### Requirements
+### Download
+
+Get the latest **`Karalume-…-windows-x64.zip`** from [**Releases**](https://github.com/Dromos-Labs-Co/Karalume/releases/latest), unzip it and run `karalume.exe`. There's nothing to install.
+
+> [!NOTE]
+> The executable isn't code-signed yet, so Windows SmartScreen may warn you the first time. Click **More info → Run anyway**.
+
+### Build from source
+
+**Requirements**
 
 - Windows 10 or 11
 - A recent stable [Rust toolchain](https://rustup.rs)
-
-### Build and run
 
 ```powershell
 git clone https://github.com/Dromos-Labs-Co/Karalume.git
