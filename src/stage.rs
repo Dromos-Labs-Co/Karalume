@@ -6,8 +6,9 @@
 //!   sing-along lyrics and a waveform of the song.
 //! - Home:    a cosy room at night in 8-bit pixel art (starry window,
 //!   crackling fire) with a pixel-art turntable on the table.
-//! - Night:   a dark starry sky with shooting stars, a clock and calendar,
-//!   and dim yellow-and-white lyrics, for listening in the dark.
+//! - Night:   a dark starry sky with shooting stars and tonight's Moon in
+//!   its real phase, a clock and calendar, a quote for the music's mood and
+//!   dim yellow-and-white lyrics, for listening in the dark.
 //!
 //! Turntable geometry is in "record units" (the record's radius is 1.0) and
 //! projected to the screen, optionally squashed vertically for a 3/4 view.
@@ -869,15 +870,19 @@ mod real {
     pub const ARM_SIZE: [f32; 2] = [268.0, 1097.0];
 }
 
-/// The textures of the photographic deck, decoded on a worker thread.
-#[derive(Default)]
-pub struct RealDeckArt {
-    tex: Option<[TextureHandle; 3]>,
+/// Pictures decoded on a worker thread the first time they're needed.
+pub struct LazyArt {
+    files: &'static [&'static [u8]],
+    tex: Option<Vec<TextureHandle>>,
     pending: Option<std::sync::mpsc::Receiver<Vec<eframe::egui::ColorImage>>>,
 }
 
-impl RealDeckArt {
-    pub fn get(&mut self, ctx: &eframe::egui::Context) -> Option<[TextureHandle; 3]> {
+impl LazyArt {
+    pub const fn new(files: &'static [&'static [u8]]) -> Self {
+        Self { files, tex: None, pending: None }
+    }
+
+    pub fn get(&mut self, ctx: &eframe::egui::Context) -> Option<Vec<TextureHandle>> {
         if let Some(t) = &self.tex {
             return Some(t.clone());
         }
@@ -887,20 +892,15 @@ impl RealDeckArt {
                 mipmap_mode: Some(eframe::egui::TextureFilter::Linear),
                 ..eframe::egui::TextureOptions::LINEAR
             };
-            let mut it = imgs.into_iter().enumerate().map(|(i, img)| ctx.load_texture(format!("deck-real-{i}"), img, opts));
-            let t = [it.next()?, it.next()?, it.next()?];
+            let t: Vec<_> = imgs.into_iter().enumerate().map(|(i, img)| ctx.load_texture(format!("lazy-art-{i}"), img, opts)).collect();
             self.tex = Some(t.clone());
             self.pending = None;
             return Some(t);
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
+        let files = self.files;
         std::thread::spawn(move || {
-            let files: [&[u8]; 3] = [
-                include_bytes!("../assets/scenes/deck-real.webp"),
-                include_bytes!("../assets/scenes/arm-real.webp"),
-                include_bytes!("../assets/scenes/arm-real-shadow.webp"),
-            ];
             let imgs: Vec<_> = files
                 .iter()
                 .filter_map(|b| image::load_from_memory(b).ok())
@@ -909,7 +909,7 @@ impl RealDeckArt {
                     eframe::egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba)
                 })
                 .collect();
-            if imgs.len() == 3 {
+            if imgs.len() == files.len() {
                 let _ = tx.send(imgs);
                 ctx.request_repaint();
             }
@@ -918,6 +918,16 @@ impl RealDeckArt {
         None
     }
 }
+
+/// The photographic deck: deck, tonearm, tonearm shadow.
+pub const REAL_DECK: &[&[u8]] = &[
+    include_bytes!("../assets/scenes/deck-real.webp"),
+    include_bytes!("../assets/scenes/arm-real.webp"),
+    include_bytes!("../assets/scenes/arm-real-shadow.webp"),
+];
+
+/// The full Moon (made with ElevenLabs, Seedream); its phase is drawn over it.
+pub const MOON: &[&[u8]] = &[include_bytes!("../assets/scenes/moon.webp")];
 
 /// Where the photographic deck goes in `rect`: (top-left, screen px per photo px).
 pub fn real_deck_fit(rect: Rect) -> (Pos2, f32) {
@@ -941,7 +951,7 @@ fn turned_image(painter: &Painter, tex: TextureId, rect: Rect, pivot: Pos2, angl
     painter.add(Shape::mesh(mesh));
 }
 
-pub fn draw_real_deck(painter: &Painter, rect: Rect, deck: &Deck, tex: &[TextureHandle; 3], label: Option<&Label>, accent: [f32; 3]) {
+pub fn draw_real_deck(painter: &Painter, rect: Rect, deck: &Deck, tex: &[TextureHandle], label: Option<&Label>, accent: [f32; 3]) {
     let (o, k) = real_deck_fit(rect);
     let at = |p: [f32; 2]| o + vec2(p[0], p[1]) * k;
     let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -1073,26 +1083,33 @@ fn rnd(i: u32, salt: u32) -> f32 {
 /// The night scene: a deep sky full of slowly twinkling stars, a faint
 /// band of the Milky Way and shooting stars falling across the whole screen.
 /// Everything stays dim so it's easy on the eyes in a dark room.
-pub fn night_sky(painter: &Painter, r: Rect, t: f32) {
+/// `moonlight` (0 new … 1 full) washes out the fainter stars and the Milky Way.
+/// `moon` (center, radius) is where it hangs: stars fade in its glare.
+pub fn night_sky(painter: &Painter, r: Rect, t: f32, moonlight: f32, moon: Option<(Pos2, f32)>) {
     let (w, h) = (r.width(), r.height());
     vgrad(painter, r, draw::rgb(hex(0x03050B), 1.0), draw::rgb(hex(0x0A0F1D), 1.0));
     // A faint diagonal band of the Milky Way.
     for k in 0..7 {
         let u = k as f32 / 6.0;
         let c = pos2(r.left() + w * (0.1 + 0.8 * u), r.top() + h * (0.15 + 0.35 * u));
-        glow(painter, c, vec2(w * 0.16, h * 0.13), draw::rgb(hex(0x6C7AA8), 0.035));
+        glow(painter, c, vec2(w * 0.16, h * 0.13), draw::rgb(hex(0x6C7AA8), 0.035 * (1.0 - 0.7 * moonlight)));
     }
     // Low glow on the horizon.
     glow(painter, pos2(r.center().x, r.bottom() + h * 0.1), vec2(w * 0.7, h * 0.35), draw::rgb(hex(0x24304F), 0.35));
 
     // Stars: about one per 4,000 px², never more than 420.
-    let n = ((w * h / 4000.0) as u32).min(420);
+    let n = ((w * h / 4000.0 * (1.0 - 0.45 * moonlight)) as u32).min(420);
     for i in 0..n {
         let p = pos2(r.left() + rnd(i, 201) * w, r.top() + rnd(i, 202) * h);
+        let glare = moon.map_or(1.0, |(mc, mr)| (((p - mc).length() - mr) / (mr * (2.0 + 5.0 * moonlight))).clamp(0.0, 1.0));
+        if glare <= 0.0 {
+            continue;
+        }
         let size = rnd(i, 203).powf(3.0);
         let tw = 0.55 + 0.45 * (t * (0.3 + rnd(i, 204) * 1.2) + rnd(i, 205) * TAU).sin();
         let warm = rnd(i, 206) > 0.8;
         let col = if warm { [1.0, 0.92, 0.75] } else { [0.85, 0.9, 1.0] };
+        let tw = tw * glare;
         painter.circle_filled(p, 0.6 + size * 1.5, draw::rgb(col, (0.25 + 0.5 * size) * tw));
         if size > 0.55 {
             glow(painter, p, vec2(6.0, 6.0) * (1.0 + size), draw::rgb(col, 0.1 * tw));
@@ -1128,6 +1145,90 @@ pub fn night_sky(painter: &Painter, r: Rect, t: f32) {
         glow(painter, head, vec2(10.0, 10.0), draw::rgb([1.0, 0.92, 0.7], 0.25 * fade));
         painter.circle_filled(head, 1.6, draw::rgb([1.0, 0.98, 0.9], 0.85 * fade));
     }
+}
+
+/// The sky's base color at height `y` in `r` (as `night_sky` paints it).
+pub fn sky_color(r: Rect, y: f32) -> [f32; 3] {
+    let k = ((y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0);
+    draw::mix(hex(0x03050B), hex(0x0A0F1D), k)
+}
+
+/// The Moon at `c` (radius `r`) in its phase for `age` (0 new, 0.5 full):
+/// the photo of the full Moon with the night side laid over it, a soft
+/// terminator, a faint earthshine on the dark part and a halo that grows
+/// with the light. Seen from the northern hemisphere (lit on the right
+/// while waxing).
+pub fn draw_moon(painter: &Painter, c: Pos2, r: f32, tex: Option<TextureId>, age: f32, sky: [f32; 3]) {
+    let lit = crate::clock::moon_lit(age);
+    let waxing = age < 0.5;
+    // Seen through the air: a little dimmer and bluer than the photo.
+    match tex {
+        Some(t) => {
+            painter.image(t, Rect::from_center_size(c, vec2(r, r) * 2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_rgb(196, 200, 210));
+        }
+        None => {
+            painter.circle_filled(c, r, draw::rgb([0.7, 0.7, 0.68], 1.0));
+        }
+    }
+    painter.circle_filled(c, r * 1.005, draw::rgb([0.32, 0.4, 0.6], 0.07));
+
+    // The night side takes the sky's own color (with a trace of earthshine),
+    // so only the lit part shows; the terminator fades gently.
+    let dark = draw::rgb(sky, 0.985);
+    let k = (age * TAU).cos();
+    let rows = 90;
+    let soft = r * 0.12;
+    let edge = r * 1.02;
+    let mut mesh = Mesh::default();
+    for i in 0..=rows {
+        let y = -edge + 2.0 * edge * i as f32 / rows as f32;
+        let half = (edge * edge - y * y).max(0.0).sqrt();
+        let disc = (r * r - y * y).max(0.0).sqrt();
+        let clamp = |x: f32| c.x + x.clamp(-half, half);
+        let yy = c.y + y;
+        if waxing {
+            let t = k * disc;
+            mesh.colored_vertex(pos2(clamp(-half), yy), dark);
+            mesh.colored_vertex(pos2(clamp(t - soft), yy), dark);
+            mesh.colored_vertex(pos2(clamp(t + soft), yy), Color32::TRANSPARENT);
+        } else {
+            let t = -k * disc;
+            mesh.colored_vertex(pos2(clamp(t - soft), yy), Color32::TRANSPARENT);
+            mesh.colored_vertex(pos2(clamp(t + soft), yy), dark);
+            mesh.colored_vertex(pos2(clamp(half), yy), dark);
+        }
+    }
+    for i in 0..rows as u32 {
+        let (a, b) = (i * 3, (i + 1) * 3);
+        for col in 0..2 {
+            mesh.add_triangle(a + col, a + col + 1, b + col);
+            mesh.add_triangle(a + col + 1, b + col + 1, b + col);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+
+    // A soft limb: the edge melts a little into the sky.
+    let mut limb = Mesh::default();
+    let n = 96;
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * TAU;
+        let d = vec2(a.cos(), a.sin());
+        limb.colored_vertex(c + d * r * 0.965, Color32::TRANSPARENT);
+        limb.colored_vertex(c + d * r * 1.012, draw::rgb(sky, 0.55));
+    }
+    for i in 0..n as u32 {
+        let b = i * 2;
+        limb.add_triangle(b, b + 1, b + 2);
+        limb.add_triangle(b + 1, b + 3, b + 2);
+    }
+    painter.add(Shape::mesh(limb));
+
+    // Moonlight scattered by the air, over everything, centered on the lit part.
+    let side = if waxing { 1.0 } else { -1.0 };
+    let lc = c + vec2(side * r * 0.45 * (1.0 - lit), 0.0);
+    glow(painter, lc, vec2(r, r) * 1.35, draw::rgb([0.95, 0.93, 0.85], 0.03 + 0.07 * lit));
+    glow(painter, lc, vec2(r, r) * 3.2, draw::rgb([0.7, 0.76, 0.92], 0.02 + 0.06 * lit));
+    glow(painter, lc, vec2(r, r) * 8.0, draw::rgb([0.45, 0.52, 0.75], 0.01 + 0.045 * lit));
 }
 
 /// One flame: three nested tongues from orange to pale yellow.
@@ -1294,12 +1395,19 @@ pub fn keep_inside(r: Rect, bounds: Rect) -> Rect {
 
 /// Loads the current scene's painting on a worker thread and keeps only
 /// that one texture in memory.
-#[derive(Default)]
 pub struct SceneArt {
     loaded: Option<((Scene, bool), TextureHandle)>,
     pending: Option<((Scene, bool), std::sync::mpsc::Receiver<eframe::egui::ColorImage>)>,
     /// The café's photographic turntable.
-    pub real_deck: RealDeckArt,
+    pub real_deck: LazyArt,
+    /// The night's Moon.
+    pub moon: LazyArt,
+}
+
+impl Default for SceneArt {
+    fn default() -> Self {
+        Self { loaded: None, pending: None, real_deck: LazyArt::new(REAL_DECK), moon: LazyArt::new(MOON) }
+    }
 }
 
 impl SceneArt {

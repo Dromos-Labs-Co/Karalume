@@ -103,7 +103,7 @@ Other fonts the app shows (Segoe UI, Georgia, Impact, Ink Free, Century Gothic, 
 
 ## Scene artwork
 
-The painted and pixel-art backgrounds of the fullscreen turntable scenes (`assets/scenes/*.jpg`, `assets/scenes/*.png`) were generated for Karalume with ElevenLabs image generation (GPT Image 2.6), and the café's photographic turntable (`assets/scenes/*-real*.webp`) with ElevenLabs image generation (Seedream 5.5), under the publisher's ElevenLabs subscription, and are distributed as part of Karalume.
+The painted and pixel-art backgrounds of the fullscreen turntable scenes (`assets/scenes/*.jpg`, `assets/scenes/*.png`) were generated for Karalume with ElevenLabs image generation (GPT Image 2.6), and the café's photographic turntable (`assets/scenes/*-real*.webp`) and the night's Moon (`assets/scenes/moon.webp`) with ElevenLabs image generation (Seedream 5.5), under the publisher's ElevenLabs subscription, and are distributed as part of Karalume.
 
 ## Rust libraries
 
@@ -123,3 +123,5 @@ The Rust libraries compiled into Karalume are under permissive licenses: MIT, Ap
 | urlencoding | MIT | https://github.com/kornelski/rust_urlencoding |
 
 For a complete list with every license text, a tool such as `cargo-about` can generate one from `Cargo.lock`.
+
+The night scene's quotes (`src/quotes.rs`) are short lines by authors whose works are in the public domain; the translations into English or Spanish were written for Karalume.

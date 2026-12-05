@@ -1153,22 +1153,43 @@ impl LyricApp {
         self.draw_toast(ui, rect);
     }
 
-    /// Night: a dark sky with falling stars, a quiet clock and this month's
-    /// calendar, and soft white-and-yellow lyrics. Kept dim for dark rooms.
+    /// Night: a dark sky with falling stars and tonight's Moon in its real
+    /// phase, a quiet clock with this month's calendar, a quote that suits
+    /// the music, and soft white-and-yellow lyrics. Kept dim for dark rooms.
     #[allow(clippy::too_many_arguments)]
     fn ui_stage_night(&mut self, ui: &mut Ui, rect: Rect, look: &Look, t: f32, title: &str, artist: &str, es: bool) {
         let painter = ui.painter().clone();
-        stage::night_sky(&painter, rect, t);
         let h = rect.height();
         let w = rect.width();
         let portrait = w < h * 1.2;
 
+        // Tonight's Moon lights the sky: fewer faint stars when it's full.
+        // KARALUME_MOON_AGE (0..1) shows another phase, for testing.
+        let age = std::env::var("KARALUME_MOON_AGE").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| crate::clock::moon_age(&crate::clock::now()));
+        let lit = crate::clock::moon_lit(age);
+        let (mc, mr) = if portrait { (rect.lerp_inside(vec2(0.86, 0.05)), h * 0.028) } else { (rect.lerp_inside(vec2(0.905, 0.16)), h * 0.052) };
+        stage::night_sky(&painter, rect, t, lit, Some((mc, mr)));
+        let moon_tex = self.scene_art.moon.get(ui.ctx()).and_then(|t| t.first().map(|t| t.id()));
+        stage::draw_moon(&painter, mc, mr, moon_tex, age, stage::sky_color(rect, mc.y));
+        if !portrait {
+            let cap = format!("{}  ·  {}%", crate::clock::moon_phase_name(age, es).to_uppercase(), (lit * 100.0).round());
+            let g = Text::new(h * 0.0135, draw::semibold()).spacing(2.0).center().layout(&painter, cap);
+            let x = mc.x.min(rect.right() - g.size().x / 2.0 - 12.0);
+            draw::paint(&painter, pos2(x, mc.y + mr * 1.9), &g, draw::rgb(look.fg, 0.3));
+        }
+
         let side = if portrait {
             Rect::from_min_max(rect.lerp_inside(vec2(0.1, 0.06)), rect.lerp_inside(vec2(0.9, 0.24)))
         } else {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.06, 0.0)), rect.lerp_inside(vec2(0.29, 1.0)))
+            Rect::from_min_max(rect.lerp_inside(vec2(0.06, 0.0)), rect.lerp_inside(vec2(0.29, 0.8)))
         };
         self.night_clock(&painter, side, look, es, !portrait);
+        let quote_r = if portrait {
+            Rect::from_min_max(rect.lerp_inside(vec2(0.1, 0.89)), rect.lerp_inside(vec2(0.9, 0.99)))
+        } else {
+            Rect::from_min_max(rect.lerp_inside(vec2(0.06, 0.79)), rect.lerp_inside(vec2(0.3, 0.97)))
+        };
+        self.night_quote(&painter, quote_r, look, t, es, !portrait);
         if !portrait {
             // A hairline between the clock and the lyrics.
             let x = rect.left() + w * 0.325;
@@ -1178,7 +1199,7 @@ impl LyricApp {
         let col = if portrait {
             Rect::from_min_max(rect.lerp_inside(vec2(0.08, 0.3)), rect.lerp_inside(vec2(0.92, 0.88)))
         } else {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.36, 0.12)), rect.lerp_inside(vec2(0.92, 0.86)))
+            Rect::from_min_max(rect.lerp_inside(vec2(0.36, 0.12)), rect.lerp_inside(vec2(0.84, 0.86)))
         };
         let head = Text::new(h * 0.018, draw::semibold()).spacing(1.5).truncate(col.width()).center().layout(&painter, format!("{title}  ·  {artist}"));
         draw::paint(&painter, pos2(col.center().x, col.top()), &head, draw::rgb(look.accent, 0.45));
@@ -1199,6 +1220,41 @@ impl LyricApp {
         self.lyrics_area_in(ui, area, &style, look);
         let bar = Rect::from_min_max(pos2(col.left() + col.width() * 0.2, rect.bottom() - h * 0.06), pos2(col.right() - col.width() * 0.2, rect.bottom() - h * 0.035));
         self.stage_progress(&painter, bar, look);
+    }
+
+    /// A quote that suits the music's mood (from its genre), changing every
+    /// minute or so with a slow fade. Left-aligned under the calendar, or
+    /// centered (`left` false).
+    fn night_quote(&self, painter: &Painter, r: Rect, look: &Look, t: f32, es: bool, left: bool) {
+        const EVERY: f64 = 60.0;
+        let mood = FontMood::Auto.resolve(self.genre.as_deref());
+        let (seed, elapsed) = match &self.now {
+            Some(n) => {
+                let mut hs = std::collections::hash_map::DefaultHasher::new();
+                n.track.title.hash(&mut hs);
+                n.track.artist.hash(&mut hs);
+                (hs.finish(), self.clock.now() / 1000.0)
+            }
+            None => (0, t as f64),
+        };
+        let (q, _) = crate::quotes::pick(mood, seed, elapsed, EVERY);
+        // Fade in and out at the edges of each quote's minute.
+        let into = elapsed.rem_euclid(EVERY) as f32;
+        let fade = (into / 2.5).min((EVERY as f32 - into) / 2.5).clamp(0.0, 1.0);
+        let fade = fade * fade * (3.0 - 2.0 * fade);
+        let h = painter.clip_rect().height();
+        let size = (h * 0.021).max(12.0);
+        let body = Text::new(size, FontMood::Calm.family()).wrap(r.width());
+        let body = if left { body } else { body.center() };
+        let g = body.layout(painter, format!("“{}”", if es { q.es } else { q.en }));
+        let author = Text::new(size * 0.62, draw::semibold()).spacing(2.2);
+        let author = if left { author } else { author.center() };
+        let a = author.layout(painter, format!("— {}", q.author.to_uppercase()));
+        let total = g.size().y + size * 0.6 + a.size().y;
+        let y = r.top() + ((r.height() - total) / 2.0).max(0.0);
+        let x = if left { r.left() } else { r.center().x };
+        draw::paint(painter, pos2(x, y), &g, draw::rgb(look.fg, 0.55 * fade));
+        draw::paint(painter, pos2(x, y + g.size().y + size * 0.6), &a, draw::rgb(look.accent, 0.5 * fade));
     }
 
     /// The night clock: the time in large thin digits, the date, and (with
@@ -1309,8 +1365,8 @@ impl LyricApp {
         }
         let real = if scene == Scene::Cafe { self.scene_art.real_deck.get(ui.ctx()) } else { None };
         match real {
-            Some(tex) => stage::draw_real_deck(&painter, stage::trim_inside(fit.rect(art.deck), safe), &self.deck, &tex, label, scene.deck_style().accent),
-            None => stage::draw_deck(&painter, c, s, art.deck_sy, &self.deck, &scene.deck_style(), label, t, grid),
+            Some(tex) if tex.len() == 3 => stage::draw_real_deck(&painter, stage::trim_inside(fit.rect(art.deck), safe), &self.deck, &tex, label, scene.deck_style().accent),
+            _ => stage::draw_deck(&painter, c, s, art.deck_sy, &self.deck, &scene.deck_style(), label, t, grid),
         }
 
         let mut col = stage::keep_inside(fit.rect(art.text), safe);

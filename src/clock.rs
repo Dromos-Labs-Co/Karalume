@@ -136,6 +136,53 @@ pub fn first_weekday(n: &Now) -> u32 {
     (n.weekday + 35 - (n.day - 1) % 7) % 7
 }
 
+
+// ---------------------------------------------------------------- moon
+
+/// Days since 1970-01-01 for a civil date.
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = i64::from(y) - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (i64::from(m) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The Moon's age through its cycle, 0..1 (0 = new, 0.5 = full), at local
+/// time `n`. A mean synodic month from a known new moon; accurate to within
+/// a few hours, plenty for picking the phase.
+pub fn moon_age(n: &Now) -> f32 {
+    const SYNODIC: f64 = 29.530_588_853;
+    // New moon of 2000-01-06 18:14 UTC, in days since 1970.
+    const EPOCH: f64 = 10_962.0 + 18.0 / 24.0 + 14.0 / 1440.0;
+    let days = days_from_civil(n.year, n.month, n.day) as f64 + (n.hour as f64 + n.minute as f64 / 60.0) / 24.0;
+    ((days - EPOCH) / SYNODIC).rem_euclid(1.0) as f32
+}
+
+/// How much of the disc is lit, 0..1.
+pub fn moon_lit(age: f32) -> f32 {
+    (1.0 - (age * std::f32::consts::TAU).cos()) / 2.0
+}
+
+pub fn moon_phase_name(age: f32, es: bool) -> &'static str {
+    const ES: [&str; 8] = ["Luna nueva", "Luna creciente", "Cuarto creciente", "Gibosa creciente", "Luna llena", "Gibosa menguante", "Cuarto menguante", "Luna menguante"];
+    const EN: [&str; 8] = ["New Moon", "Waxing Crescent", "First Quarter", "Waxing Gibbous", "Full Moon", "Waning Gibbous", "Last Quarter", "Waning Crescent"];
+    // The four main phases get a window of about ±1 day; the rest fill between.
+    let i = match age {
+        a if !(0.034..0.966).contains(&a) => 0,
+        a if a < 0.216 => 1,
+        a if a < 0.284 => 2,
+        a if a < 0.466 => 3,
+        a if a < 0.534 => 4,
+        a if a < 0.716 => 5,
+        a if a < 0.784 => 6,
+        _ => 7,
+    };
+    if es { ES[i] } else { EN[i] }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +196,19 @@ mod tests {
         assert_eq!(days_in_month(2100, 2), 28);
         assert_eq!(time_text(&n, false), ("11:07".to_string(), "PM"));
         assert_eq!(long_date(&n, true), "Viernes, 4 de diciembre");
+    }
+
+    #[test]
+    fn moon() {
+        let at = |year, month, day, hour| Now { year, month, day, weekday: 0, hour, minute: 0, second: 0 };
+        // Full moon 2024-12-15 09:02 UTC, new moon 2024-12-01 06:21 UTC.
+        let full = moon_age(&at(2024, 12, 15, 9));
+        assert!((full - 0.5).abs() < 0.03, "{full}");
+        let new = moon_age(&at(2024, 12, 1, 6));
+        assert!(!(0.03..0.97).contains(&new), "{new}");
+        assert_eq!(moon_phase_name(full, true), "Luna llena");
+        assert!(moon_lit(full) > 0.99);
+        // First quarter 2025-01-06 23:56 UTC.
+        assert_eq!(moon_phase_name(moon_age(&at(2025, 1, 6, 23)), false), "First Quarter");
     }
 }
