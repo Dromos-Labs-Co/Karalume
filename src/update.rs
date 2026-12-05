@@ -1,14 +1,14 @@
 //! Updates from GitHub Releases.
 //!
-//! Shortly after start, and every few hours, Karalume asks GitHub for the
-//! latest release. When it's newer than this build:
+//! When Karalume opens, and every few hours after, it asks GitHub for the
+//! latest release. When it's newer than this build, Karalume asks the user
+//! whether to update; nothing is ever installed without a yes:
 //!
-//! * Installed copies download the release's setup, check it against the
-//!   release's `SHA256SUMS.txt`, and keep it ready. It runs silently when you
-//!   click "Update now" (Karalume restarts on the new version) or, with
-//!   automatic updates on, when you close Karalume.
-//! * Portable copies only say a new version is out and link to it: there's
-//!   nothing to install over.
+//! * Installed copies download the release's setup in the background and
+//!   check it against the release's `SHA256SUMS.txt`. If the user chooses
+//!   "Update", it runs silently and Karalume restarts on the new version.
+//! * Portable copies offer to open the new version's page: there's nothing
+//!   to install over.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 const LATEST: &str = "https://api.github.com/repos/Dromos-Labs-Co/Karalume/releases/latest";
-const FIRST_CHECK: Duration = Duration::from_secs(8);
+const FIRST_CHECK: Duration = Duration::from_secs(2);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,8 +70,9 @@ impl Updater {
         self.found.as_ref()
     }
 
-    /// Runs the downloaded setup silently once this process has exited.
-    /// With `relaunch`, the setup opens Karalume again when it's done.
+    /// Runs the downloaded setup silently once this process has exited (only
+    /// when the user has chosen to update). With `relaunch`, the setup opens
+    /// Karalume again when it's done.
     pub fn install(&mut self, relaunch: bool) -> bool {
         let Some(Update::Ready { setup, .. }) = &self.found else { return false };
         if self.launched {

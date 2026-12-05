@@ -46,6 +46,8 @@ pub fn install(ctx: &egui::Context) {
     let aggressive = load(&mut defs, "f-aggressive", &["impact.ttf", "ariblk.ttf", "seguibl.ttf"]);
     let chill = load(&mut defs, "f-chill", &["Inkfree.ttf", "segoeprb.ttf", "segoepr.ttf"]);
     let electric = load(&mut defs, "f-electric", &["GOTHICB.TTF", "bahnschrift.ttf"]);
+    // Thin digits for the night clock.
+    let thin = load(&mut defs, "f-thin", &["segoeuil.ttf", "segoeuisl.ttf"]);
 
     let fallback_specs: [(&str, &[&str]); 6] = [
         ("fb-symbol", &["seguisym.ttf"]),
@@ -80,6 +82,7 @@ pub fn install(ctx: &egui::Context) {
         (FontFamily::Name("mood-chill".into()), family(&[&chill, &bold])),
         (FontFamily::Name("mood-electric".into()), family(&[&electric, &bold])),
         (FontFamily::Name("mood-pixel".into()), family(&[&pixel, &bold])),
+        (FontFamily::Name("thin".into()), family(&[&thin, &regular])),
     ];
     for (f, list) in families {
         defs.families.insert(f, list);

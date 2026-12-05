@@ -1,13 +1,13 @@
 //! Fullscreen "stage": a turntable whose tonearm tracks the song like a real
 //! one, with a record-swap animation between tracks, in four scenes:
 //!
-//! - Café:    clean and simple, an oak deck beside the lyrics.
-//! - Karaoke: an elegant lounge stage, a black-and-gold deck and guided,
-//!   sing-along lyrics.
+//! - Café:    clean and simple, a photographic oak turntable beside the lyrics.
+//! - Karaoke: an elegant lounge stage, a black-and-gold deck, guided
+//!   sing-along lyrics and a waveform of the song.
 //! - Home:    a cosy room at night in 8-bit pixel art (starry window,
 //!   crackling fire) with a pixel-art turntable on the table.
-//! - Night:   a dark starry sky with shooting stars, a faint deck and dim
-//!   yellow-and-white lyrics, for listening in the dark.
+//! - Night:   a dark starry sky with shooting stars, a clock and calendar,
+//!   and dim yellow-and-white lyrics, for listening in the dark.
 //!
 //! Turntable geometry is in "record units" (the record's radius is 1.0) and
 //! projected to the screen, optionally squashed vertically for a 3/4 view.
@@ -214,11 +214,15 @@ impl Default for Deck {
 /// The arm angle that puts the stylus on the groove of radius `r`: where the
 /// arm's circle around its pivot crosses that groove.
 fn groove_angle(r: f32) -> f32 {
-    let p = vec2(PIVOT[0], PIVOT[1]);
+    arm_angle_for(r, vec2(PIVOT[0], PIVOT[1]), ARM_LEN)
+}
+
+/// The same for any arm: pivot relative to the spindle, and its length.
+fn arm_angle_for(r: f32, p: Vec2, len: f32) -> f32 {
     let d = p.length();
     let dir = -p / d;
-    let a = (ARM_LEN * ARM_LEN - r * r + d * d) / (2.0 * d);
-    let h = (ARM_LEN * ARM_LEN - a * a).max(0.0).sqrt();
+    let a = (len * len - r * r + d * d) / (2.0 * d);
+    let h = (len * len - a * a).max(0.0).sqrt();
     let base = p + dir * a;
     let perp = vec2(-dir.y, dir.x);
     let (s1, s2) = (base + perp * h, base - perp * h);
@@ -845,6 +849,177 @@ fn draw_arm(painter: &Painter, pr: &Proj, deck: &Deck, st: &DeckStyle, time: f32
     painter.add(Shape::ellipse_filled(pr.pz(px, py, z + 0.02), vec2(s * 0.07, s * 0.07 * pr.sy.max(0.5)), draw::rgb(draw::mix(metal, [1.0; 3], 0.2), 1.0)));
 }
 
+// ---------------------------------------------------------------- photographic deck
+
+/// The café's turntable as a photograph (made with ElevenLabs, Seedream):
+/// the deck without its tonearm, the tonearm on its own (cut from the same
+/// shot so it lines up) and the arm's soft shadow. The cover is laid over
+/// the blank label and turns; the arm swings over the record as the song
+/// plays. Coordinates are pixels of `deck-real.webp`.
+mod real {
+    pub const SIZE: [f32; 2] = [1671.0, 1324.0];
+    pub const RECORD: [f32; 2] = [696.0, 644.0];
+    pub const RECORD_R: f32 = 466.0;
+    pub const LABEL: [f32; 2] = [694.0, 634.0];
+    pub const LABEL_R: [f32; 2] = [166.0, 159.0];
+    pub const PIVOT: [f32; 2] = [1388.0, 264.0];
+    pub const STYLUS: [f32; 2] = [1308.0, 1099.0];
+    /// Where `arm-real.webp` (and its shadow) sits on the deck.
+    pub const ARM_AT: [f32; 2] = [1240.0, 52.0];
+    pub const ARM_SIZE: [f32; 2] = [268.0, 1097.0];
+}
+
+/// The textures of the photographic deck, decoded on a worker thread.
+#[derive(Default)]
+pub struct RealDeckArt {
+    tex: Option<[TextureHandle; 3]>,
+    pending: Option<std::sync::mpsc::Receiver<Vec<eframe::egui::ColorImage>>>,
+}
+
+impl RealDeckArt {
+    pub fn get(&mut self, ctx: &eframe::egui::Context) -> Option<[TextureHandle; 3]> {
+        if let Some(t) = &self.tex {
+            return Some(t.clone());
+        }
+        if let Some(rx) = &self.pending {
+            let imgs = rx.try_recv().ok()?;
+            let opts = eframe::egui::TextureOptions {
+                mipmap_mode: Some(eframe::egui::TextureFilter::Linear),
+                ..eframe::egui::TextureOptions::LINEAR
+            };
+            let mut it = imgs.into_iter().enumerate().map(|(i, img)| ctx.load_texture(format!("deck-real-{i}"), img, opts));
+            let t = [it.next()?, it.next()?, it.next()?];
+            self.tex = Some(t.clone());
+            self.pending = None;
+            return Some(t);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let files: [&[u8]; 3] = [
+                include_bytes!("../assets/scenes/deck-real.webp"),
+                include_bytes!("../assets/scenes/arm-real.webp"),
+                include_bytes!("../assets/scenes/arm-real-shadow.webp"),
+            ];
+            let imgs: Vec<_> = files
+                .iter()
+                .filter_map(|b| image::load_from_memory(b).ok())
+                .map(|img| {
+                    let rgba = img.into_rgba8();
+                    eframe::egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba)
+                })
+                .collect();
+            if imgs.len() == 3 {
+                let _ = tx.send(imgs);
+                ctx.request_repaint();
+            }
+        });
+        self.pending = Some(rx);
+        None
+    }
+}
+
+/// Where the photographic deck goes in `rect`: (top-left, screen px per photo px).
+pub fn real_deck_fit(rect: Rect) -> (Pos2, f32) {
+    let k = (rect.width() / real::SIZE[0]).min(rect.height() / real::SIZE[1]);
+    (rect.center() - vec2(real::SIZE[0], real::SIZE[1]) * k / 2.0, k)
+}
+
+/// A texture drawn as a quad turned by `angle` around `pivot` (screen).
+fn turned_image(painter: &Painter, tex: TextureId, rect: Rect, pivot: Pos2, angle: f32, tint: Color32) {
+    let (s, c) = angle.sin_cos();
+    let turn = |p: Pos2| {
+        let v = p - pivot;
+        pivot + vec2(v.x * c - v.y * s, v.x * s + v.y * c)
+    };
+    let mut mesh = Mesh::with_texture(tex);
+    for (p, uv) in [(rect.left_top(), pos2(0.0, 0.0)), (rect.right_top(), pos2(1.0, 0.0)), (rect.left_bottom(), pos2(0.0, 1.0)), (rect.right_bottom(), pos2(1.0, 1.0))] {
+        mesh.vertices.push(Vertex { pos: turn(p), uv, color: tint });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(Shape::mesh(mesh));
+}
+
+pub fn draw_real_deck(painter: &Painter, rect: Rect, deck: &Deck, tex: &[TextureHandle; 3], label: Option<&Label>, accent: [f32; 3]) {
+    let (o, k) = real_deck_fit(rect);
+    let at = |p: [f32; 2]| o + vec2(p[0], p[1]) * k;
+    let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    painter.image(tex[0].id(), Rect::from_min_size(o, vec2(real::SIZE[0], real::SIZE[1]) * k), full, Color32::WHITE);
+
+    // The label: the cover, turning with the record. During a record swap
+    // the old cover fades out and the new one in over the blank label.
+    let (_, alpha, _, old) = deck.record_pose();
+    let lbl = if old { deck.old_label.as_ref() } else { label };
+    let lc = at(real::LABEL);
+    let (lrx, lry) = (real::LABEL_R[0] * k, real::LABEL_R[1] * k);
+    let ring = |r: f32, a: f32| lc + vec2(a.cos() * lrx * r, a.sin() * lry * r);
+    let n = 72;
+    match lbl {
+        Some(l) if alpha > 0.01 => {
+            let tint = Color32::from_white_alpha((alpha * 255.0) as u8);
+            let mut mesh = Mesh::with_texture(l.tex.id());
+            mesh.vertices.push(Vertex { pos: lc, uv: pos2(0.5, 0.5), color: tint });
+            for i in 0..n {
+                let a = i as f32 / n as f32 * TAU;
+                let ua = a - deck.spin;
+                mesh.vertices.push(Vertex { pos: ring(1.0, a), uv: pos2(0.5 + 0.48 * ua.cos(), 0.5 + 0.48 * ua.sin()), color: tint });
+            }
+            for i in 0..n as u32 {
+                mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n as u32);
+            }
+            painter.add(Shape::mesh(mesh));
+        }
+        _ => {
+            // No cover: the blank label gets a printed ring and a mark that turns.
+            painter.add(Shape::closed_line((0..n).map(|i| ring(0.78, i as f32 / n as f32 * TAU)).collect(), Stroke::new((1.6 * k * 2.0).max(1.0), draw::rgb(accent, 0.55))));
+            let arc: Vec<Pos2> = (0..=16).map(|i| ring(0.62, deck.spin + i as f32 / 16.0 * 1.2)).collect();
+            painter.add(Shape::line(arc, Stroke::new((6.0 * k).max(1.5), draw::rgb(accent, 0.7))));
+        }
+    }
+    // Paper edge and a soft darkening toward it, so the label sits in the photo.
+    let mut shade = Mesh::default();
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * TAU;
+        shade.colored_vertex(ring(0.8, a), Color32::TRANSPARENT);
+        shade.colored_vertex(ring(1.0, a), draw::black(0.18));
+    }
+    for i in 0..n as u32 {
+        let b = i * 2;
+        shade.add_triangle(b, b + 1, b + 2);
+        shade.add_triangle(b + 1, b + 3, b + 2);
+    }
+    painter.add(Shape::mesh(shade));
+    // The light's fixed sheen across the label.
+    glow(painter, ring(0.45, -2.3), vec2(lrx * 0.7, lry * 0.45), draw::white(0.07));
+    // Spindle.
+    let sp = at(real::LABEL);
+    painter.circle_filled(sp + vec2(2.0, 3.0) * k, 11.0 * k, draw::black(0.35));
+    painter.circle_filled(sp, 10.0 * k, draw::rgb([0.72, 0.72, 0.74], 1.0));
+    painter.circle_filled(sp - vec2(3.0, 3.0) * k, 4.0 * k, draw::white(0.8));
+
+    // Tonearm: the deck's swing, mapped onto this arm.
+    let rp = vec2(real::PIVOT[0] - real::RECORD[0], real::PIVOT[1] - real::RECORD[1]) / real::RECORD_R;
+    let rest_v = vec2(real::STYLUS[0] - real::PIVOT[0], real::STYLUS[1] - real::PIVOT[1]);
+    let len = rest_v.length() / real::RECORD_R;
+    let rest = rest_v.y.atan2(rest_v.x);
+    let out = arm_angle_for(R_OUT, rp, len);
+    let inn = arm_angle_for(R_IN, rp, len);
+    let (s_out, s_in) = (groove_angle(R_OUT), groove_angle(R_IN));
+    let f = if deck.arm <= s_out { (deck.arm - REST) / (s_out - REST) } else { 1.0 + (deck.arm - s_out) / (s_in - s_out) };
+    let angle = if f <= 1.0 { rest + (out - rest) * f } else { out + (inn - out) * (f - 1.0) };
+    let turn = angle - rest;
+
+    let pivot = at(real::PIVOT);
+    // Lifted, the arm comes a touch closer and its shadow falls further away.
+    let grow = 1.0 + 0.012 * deck.lift;
+    let arm_rect = Rect::from_min_size(at(real::ARM_AT), vec2(real::ARM_SIZE[0], real::ARM_SIZE[1]) * k);
+    let arm_rect = Rect::from_min_max(pivot + (arm_rect.min - pivot) * grow, pivot + (arm_rect.max - pivot) * grow);
+    let off = vec2(14.0 + 22.0 * deck.lift, 20.0 + 30.0 * deck.lift) * k;
+    turned_image(painter, tex[2].id(), arm_rect.translate(off), pivot + off, turn, Color32::from_black_alpha((150.0 - 50.0 * deck.lift) as u8));
+    turned_image(painter, tex[1].id(), arm_rect, pivot, turn, Color32::WHITE);
+}
+
 // ---------------------------------------------------------------- painting helpers
 
 /// A rect with a vertical gradient.
@@ -1012,7 +1187,7 @@ pub fn art(scene: Scene, wide: bool) -> Option<Art> {
     Some(match (scene, wide) {
         (Scene::Cafe, true) => Art {
             bytes: include_bytes!("../assets/scenes/cafe-wide.jpg"),
-            deck: [0.12, 0.04, 0.46, 0.96],
+            deck: [0.1, 0.05, 0.44, 0.95],
             deck_sy: 1.0,
             text: [0.5, 0.13, 0.88, 0.9],
             fx: Fx::Steam { cup: [0.055, 0.57] },
@@ -1020,7 +1195,7 @@ pub fn art(scene: Scene, wide: bool) -> Option<Art> {
         },
         (Scene::Cafe, false) => Art {
             bytes: include_bytes!("../assets/scenes/cafe.jpg"),
-            deck: [0.11, 0.04, 0.46, 0.94],
+            deck: [0.09, 0.06, 0.43, 0.93],
             deck_sy: 1.0,
             text: [0.5, 0.13, 0.9, 0.9],
             fx: Fx::Steam { cup: [0.075, 0.64] },
@@ -1123,6 +1298,8 @@ pub fn keep_inside(r: Rect, bounds: Rect) -> Rect {
 pub struct SceneArt {
     loaded: Option<((Scene, bool), TextureHandle)>,
     pending: Option<((Scene, bool), std::sync::mpsc::Receiver<eframe::egui::ColorImage>)>,
+    /// The café's photographic turntable.
+    pub real_deck: RealDeckArt,
 }
 
 impl SceneArt {

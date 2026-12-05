@@ -51,7 +51,7 @@
   <tr>
     <td colspan="2" valign="top">
       <h3>💿 Fullscreen turntable</h3>
-      Press <kbd>F11</kbd> for a turntable that plays along: the platter spins at 33⅓ rpm with the album cover as its label, the tonearm moves across the record as the song goes on and returns to its rest when it ends, and the record is swapped for a new one when the song changes. Pick a scene with <kbd>V</kbd>, each with its own turntable: <b>Café</b> (a sunlit café table with steam rising from the coffee, and an oak deck), <b>Karaoke</b> (a quiet lounge stage under one spotlight, a black-and-gold deck and sing-along lyrics with a 3-2-1 count-in), <b>Home</b> (a starry window and a crackling fire in 8-bit pixel art, with a pixel-art deck and record) or <b>Night</b> (a dark sky with shooting stars, a faint deck and dim yellow-and-white lyrics, made for listening in the dark). The Café, Karaoke and Home backdrops were generated with ElevenLabs, in a 21:9 and a 16:9 version so they fit any screen.
+      Press <kbd>F11</kbd> for a turntable that plays along: the platter spins at 33⅓ rpm with the album cover as its label, the tonearm moves across the record as the song goes on and returns to its rest when it ends, and the record is swapped for a new one when the song changes. Pick a scene with <kbd>V</kbd>, each with its own turntable: <b>Café</b> (a sunlit café table with steam rising from the coffee, and a photorealistic oak turntable), <b>Karaoke</b> (a quiet lounge stage under one spotlight, a black-and-gold deck and sing-along lyrics with a 3-2-1 count-in, over a waveform of the song), <b>Home</b> (a starry window and a crackling fire in 8-bit pixel art, with a pixel-art deck and record) or <b>Night</b> (a dark sky with shooting stars, a clock with this month's calendar, and dim yellow-and-white lyrics, made for listening in the dark). The Café, Karaoke and Home backdrops and the café turntable were generated with ElevenLabs, the backdrops in a 21:9 and a 16:9 version so they fit any screen.
     </td>
   </tr>
   <tr>
@@ -74,7 +74,7 @@ Get the latest version from [**Releases**](https://github.com/Dromos-Labs-Co/Kar
 
 | | File | Best for |
 |---|---|---|
-| 💿 **Installer** | `Karalume-vX.Y.Z-setup.exe` | Most people. Adds Karalume to the Start menu, can start it with Windows, doesn't ask for administrator rights, and **updates itself**: Karalume checks for new versions, downloads and verifies them, and installs them when you close it (or right away with *Update now*). You can switch to *Ask* in the settings. |
+| 💿 **Installer** | `Karalume-vX.Y.Z-setup.exe` | Most people. Adds Karalume to the Start menu, can start it with Windows, doesn't ask for administrator rights, and **keeps itself up to date**: when it opens, Karalume checks for a new version and, if there is one, asks whether you want to update. Nothing is installed unless you choose *Update*; the new version is verified, installed, and Karalume opens again. |
 | 🎒 **Portable** | `Karalume-vX.Y.Z-portable.zip` | Using Karalume without installing it, for example from a USB stick. Unzip it anywhere and run `karalume.exe`. Settings are kept in the `Karalume Data` folder next to it. It tells you when a new version is out; to update, replace `karalume.exe`. |
 
 The first time you open Karalume, a short guide shows you how it works. Press <kbd>F1</kbd> to see it again.

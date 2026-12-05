@@ -14,6 +14,7 @@ mod paths;
 mod guide;
 mod romanize;
 mod stage;
+mod clock;
 mod update;
 
 use eframe::egui;

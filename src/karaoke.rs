@@ -272,3 +272,89 @@ fn neon(l: &Line, _f: &Flow, g: &Glyph, cursor: f32) -> Paint {
         )),
     }
 }
+
+// ---------------------------------------------------------------- song waveform
+
+/// A SoundCloud-style outline of the song, `n` bars from 0 to 1. Karalume
+/// doesn't hear the audio, so the shape comes from the lyrics: choruses
+/// (lines sung more than once) are loud, verses in between, instrumental
+/// stretches and the intro and outro quiet. A texture seeded by `seed`
+/// gives every song its own look, the same each time.
+pub fn song_wave(lines: &[crate::lyrics::LyricLine], dur_ms: f64, seed: u64, n: usize) -> Vec<f32> {
+    let n = n.max(1);
+    let norm = |s: &str| s.trim().to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect::<String>();
+    let mut counts = std::collections::HashMap::<String, u32>::new();
+    for l in lines {
+        let k = norm(&l.text);
+        if !k.is_empty() {
+            *counts.entry(k).or_default() += 1;
+        }
+    }
+    let has_lyrics = !counts.is_empty();
+    let dur = dur_ms.max(1.0);
+
+    let level = |t: f64| -> f32 {
+        if !has_lyrics {
+            // A generic song arc: rising, with a few swells.
+            let u = (t / dur) as f32;
+            let swell = (u * 7.0 * PI + (seed % 7) as f32).sin() * 0.5 + 0.5;
+            return 0.45 + 0.25 * swell * (u * PI).sin().sqrt();
+        }
+        let Some(i) = lines.iter().rposition(|l| l.time_ms as f64 <= t) else { return 0.32 };
+        let line = &lines[i];
+        let key = norm(&line.text);
+        let end = lines.get(i + 1).map_or(dur, |l| l.time_ms as f64);
+        if key.is_empty() || t - line.time_ms as f64 > 9000.0 {
+            return 0.34; // a break, or a long held note fading
+        }
+        let chorus = counts.get(&key).copied().unwrap_or(1) >= 2;
+        let dense = (key.len() as f64 / ((end - line.time_ms as f64) / 1000.0).max(0.5) / 18.0).min(1.0) as f32;
+        (if chorus { 0.86 } else { 0.6 }) + 0.1 * dense
+    };
+
+    // Section levels, smoothed so sections swell rather than jump.
+    let raw: Vec<f32> = (0..n).map(|i| level((i as f64 + 0.5) / n as f64 * dur)).collect();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (a, b) = (i.saturating_sub(2), (i + 2).min(n - 1));
+        let base = raw[a..=b].iter().sum::<f32>() / (b - a + 1) as f32;
+        let u = (i as f32 + 0.5) / n as f32;
+        let ends = (u / 0.03).min((1.0 - u) / 0.05).clamp(0.0, 1.0);
+        let grain = noise(seed, i as u64);
+        let beat = if i % 2 == 0 { 1.0 } else { 0.9 };
+        out.push((base * (0.62 + 0.38 * grain) * beat * (0.35 + 0.65 * ends)).clamp(0.05, 1.0));
+    }
+    out
+}
+
+fn noise(seed: u64, i: u64) -> f32 {
+    let mut x = seed ^ i.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    (x % 10_000) as f32 / 10_000.0
+}
+
+#[cfg(test)]
+mod wave_tests {
+    use super::*;
+    use crate::lyrics::LyricLine;
+
+    #[test]
+    fn choruses_are_louder() {
+        let l = |t: u64, s: &str| LyricLine { time_ms: t, text: s.into() };
+        let lines = vec![
+            l(10_000, "a verse that is sung once"),
+            l(20_000, "the chorus line"),
+            l(30_000, ""),
+            l(50_000, "another verse line here"),
+            l(60_000, "the chorus line"),
+            l(70_000, ""),
+        ];
+        let w = song_wave(&lines, 100_000.0, 7, 100);
+        let avg = |a: usize, b: usize| w[a..b].iter().sum::<f32>() / (b - a) as f32;
+        assert!(avg(21, 29) > avg(11, 19), "chorus over verse");
+        assert!(avg(11, 19) > avg(36, 48), "verse over the break");
+        assert_eq!(w, song_wave(&lines, 100_000.0, 7, 100), "stable");
+    }
+}

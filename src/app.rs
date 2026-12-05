@@ -44,8 +44,6 @@ struct Settings {
     guide_done: bool,
     /// Scene of the fullscreen turntable.
     scene: Scene,
-    /// Install downloaded updates when Karalume closes.
-    auto_update: bool,
 }
 
 impl Default for Settings {
@@ -64,7 +62,6 @@ impl Default for Settings {
             widget_size: [680.0, 190.0],
             guide_done: false,
             scene: Scene::Cafe,
-            auto_update: true,
         }
     }
 }
@@ -152,8 +149,12 @@ pub struct LyricApp {
     stage_moved: Instant,
     /// Smoothed index of the current line in the guided karaoke view.
     kara_pos: f32,
+    /// The karaoke waveform: (song key, bars, levels).
+    wave: Option<(u64, usize, Vec<f32>)>,
     scene_art: stage::SceneArt,
     updater: crate::update::Updater,
+    /// A new version was found and the user hasn't answered yet.
+    asking_update: bool,
 }
 
 const OPACITY_STEPS: [f32; 4] = [0.0, 0.3, 0.55, 0.8];
@@ -279,8 +280,10 @@ impl LyricApp {
             deck: stage::Deck::default(),
             stage_moved: Instant::now(),
             kara_pos: f32::NAN,
+            wave: None,
             scene_art: stage::SceneArt::default(),
             updater: crate::update::Updater::start(cc.egui_ctx.clone()),
+            asking_update: false,
         }
     }
 
@@ -800,16 +803,9 @@ impl LyricApp {
         }
         y += 14.0;
 
-        // Pronunciation subtitles and, for installed copies, updates, side by side.
-        let updates = crate::update::installed();
-        let half = if updates { (area.width() - 16.0) / 2.0 } else { area.width() };
-        let left = Rect::from_min_max(area.min, pos2(area.left() + half, area.bottom()));
-        let right = Rect::from_min_max(pos2(area.right() - half, area.top()), area.max);
-        y += label(y, if updates { "PRONUNCIATION" } else { "PRONUNCIATION (JAPANESE, KOREAN, CHINESE…)" });
-        if updates {
-            let g = Text::new(10.5, draw::semibold()).spacing(1.4).layout(&painter, "UPDATES".to_string());
-            draw::paint(&painter, pos2(right.left(), y - g.size().y - 8.0), &g, look.ink(0.55));
-        }
+        // Pronunciation subtitles.
+        let left = area;
+        y += label(y, "PRONUNCIATION (JAPANESE, KOREAN, CHINESE…)");
         let on = self.settings.romanize;
         let mut picked_r = None;
         chips(
@@ -826,22 +822,88 @@ impl LyricApp {
         if let Some(r) = picked_r {
             self.settings.romanize = r;
         }
-        if updates {
-            let auto = self.settings.auto_update;
-            let mut picked_u = None;
-            chips(
-                ui,
-                &painter,
-                right,
-                y,
-                &look,
-                [("Auto", true), ("Ask", false)].iter().map(|(l, v)| (l.to_string(), FontMood::Clean, auto == *v)),
-                |i| picked_u = Some(i == 0),
-                ink,
-                "updates",
-            );
-            if let Some(u) = picked_u {
-                self.settings.auto_update = u;
+    }
+
+    /// Asks whether to update now. Nothing installs unless the user says so;
+    /// "Not now" leaves the small pill in the player for later.
+    fn update_prompt(&mut self, ui: &mut Ui, rect: Rect) {
+        if !self.asking_update {
+            return;
+        }
+        let Some(found) = self.updater.found.clone() else { return };
+        let es = crate::guide::system_is_spanish();
+        let (version, ready) = match &found {
+            crate::update::Update::Ready { version, .. } => (version.clone(), true),
+            crate::update::Update::Available { version, .. } => (version.clone(), false),
+        };
+        let look = self.look;
+        let painter = ui.painter().clone();
+
+        // Dim everything behind and keep clicks from reaching it.
+        ui.interact(rect, Id::unique("update-backdrop"), Sense::click());
+        painter.rect_filled(rect, 0.0, draw::black(0.45));
+
+        let w = (rect.width() - 24.0).min(380.0);
+        let title = Text::new(16.0, draw::bold()).wrap(w - 40.0).layout(&painter, if es { format!("Karalume {version} está disponible") } else { format!("Karalume {version} is available") });
+        let body_text = match (ready, es) {
+            (true, true) => "¿Quieres actualizar ahora? Karalume se cerrará, se instalará la nueva versión y volverá a abrirse.",
+            (true, false) => "Update now? Karalume will close, install the new version and open again.",
+            (false, true) => "¿Quieres descargarla? Se abrirá la página de la nueva versión.",
+            (false, false) => "Download it? The new version's page will open.",
+        };
+        let compact = rect.height() < 260.0;
+        let body = Text::new(12.5, egui::FontFamily::Proportional).wrap(w - 40.0).layout(&painter, if compact { String::new() } else { body_text.to_string() });
+        let bh = 34.0;
+        let h = 20.0 + title.size().y + if compact { 0.0 } else { 8.0 + body.size().y } + 18.0 + bh + 20.0;
+        let card = Rect::from_center_size(rect.center(), vec2(w, h));
+        painter.rect_filled(card.translate(vec2(0.0, 6.0)), 16.0, draw::black(0.25));
+        painter.rect_filled(card, 16.0, draw::rgb(draw::mix(look.bg_top, look.bg_bottom, 0.5), 1.0));
+        painter.rect_stroke(card, 16.0, Stroke::new(1.0, draw::rgb(look.accent, 0.45)), StrokeKind::Inside);
+        let mut y = card.top() + 20.0;
+        draw::paint(&painter, pos2(card.left() + 20.0, y), &title, look.ink(0.95));
+        y += title.size().y;
+        if !compact {
+            y += 8.0;
+            draw::paint(&painter, pos2(card.left() + 20.0, y), &body, look.ink(0.7));
+            y += body.size().y;
+        }
+        y += 18.0;
+
+        let yes = if ready { if es { "Actualizar" } else { "Update" } } else if es { "Descargar" } else { "Download" };
+        let no = if es { "Ahora no" } else { "Not now" };
+        let bw = (w - 40.0 - 10.0) / 2.0;
+        let r_no = Rect::from_min_size(pos2(card.left() + 20.0, y), vec2(bw, bh));
+        let r_yes = Rect::from_min_size(pos2(card.right() - 20.0 - bw, y), vec2(bw, bh));
+        let button = |r: Rect, text: &str, main: bool, key: &'static str| -> bool {
+            let resp = ui.interact(r, Id::unique(key), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let hv = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+            if main {
+                painter.rect_filled(r, bh / 2.0, draw::rgb(look.accent, 0.88 + 0.12 * hv));
+            } else {
+                painter.rect_filled(r, bh / 2.0, look.ink(0.06 + 0.06 * hv));
+                painter.rect_stroke(r, bh / 2.0, Stroke::new(1.0, look.ink(0.25)), StrokeKind::Inside);
+            }
+            let g = Text::new(13.0, draw::bold()).center().layout(&painter, text.to_string());
+            let col = if main { draw::rgb(look.bg_bottom, 1.0) } else { look.ink(0.85) };
+            draw::paint(&painter, pos2(r.center().x, r.center().y - g.size().y / 2.0), &g, col);
+            resp.clicked()
+        };
+        let said_no = button(r_no, no, false, "update-no");
+        let said_yes = button(r_yes, yes, true, "update-yes");
+        if said_no || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.asking_update = false;
+        }
+        if said_yes {
+            self.asking_update = false;
+            match found {
+                crate::update::Update::Ready { .. } => {
+                    if self.updater.install(true) {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    } else {
+                        self.show_toast(if es { "No se pudo iniciar la actualización" } else { "Couldn't start the update" });
+                    }
+                }
+                crate::update::Update::Available { page, .. } => ui.ctx().open_url(egui::OpenUrl::new_tab(page)),
             }
         }
     }
@@ -1078,7 +1140,7 @@ impl LyricApp {
         };
 
         if scene == Scene::Night {
-            self.ui_stage_night(ui, rect, &look, label.as_ref(), t, &title, &artist);
+            self.ui_stage_night(ui, rect, &look, t, &title, &artist, es);
         } else {
             let wide = stage::wants_wide(rect);
             match self.scene_art.get(&ctx, scene, wide) {
@@ -1091,30 +1153,32 @@ impl LyricApp {
         self.draw_toast(ui, rect);
     }
 
-    /// Night: a dark sky with falling stars, a faint turntable and soft
-    /// white-and-yellow lyrics. Kept dim for dark rooms.
+    /// Night: a dark sky with falling stars, a quiet clock and this month's
+    /// calendar, and soft white-and-yellow lyrics. Kept dim for dark rooms.
     #[allow(clippy::too_many_arguments)]
-    fn ui_stage_night(&mut self, ui: &mut Ui, rect: Rect, look: &Look, label: Option<&stage::Label>, t: f32, title: &str, artist: &str) {
+    fn ui_stage_night(&mut self, ui: &mut Ui, rect: Rect, look: &Look, t: f32, title: &str, artist: &str, es: bool) {
         let painter = ui.painter().clone();
         stage::night_sky(&painter, rect, t);
         let h = rect.height();
         let w = rect.width();
         let portrait = w < h * 1.2;
 
-        // The deck sits low in a corner, small and quiet.
-        let deck_r = if portrait {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.2, 0.74)), rect.lerp_inside(vec2(0.8, 0.97)))
+        let side = if portrait {
+            Rect::from_min_max(rect.lerp_inside(vec2(0.1, 0.06)), rect.lerp_inside(vec2(0.9, 0.24)))
         } else {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.03, 0.66)), rect.lerp_inside(vec2(0.25, 0.96)))
+            Rect::from_min_max(rect.lerp_inside(vec2(0.06, 0.0)), rect.lerp_inside(vec2(0.29, 1.0)))
         };
-        let sy = 0.45;
-        let (c, s) = stage::deck_on(deck_r, sy);
-        stage::draw_deck(&painter, c, s, sy, &self.deck, &Scene::Night.deck_style(), label, t, None);
+        self.night_clock(&painter, side, look, es, !portrait);
+        if !portrait {
+            // A hairline between the clock and the lyrics.
+            let x = rect.left() + w * 0.325;
+            painter.line_segment([pos2(x, rect.top() + h * 0.3), pos2(x, rect.bottom() - h * 0.3)], Stroke::new(1.0, draw::rgb(look.accent, 0.12)));
+        }
 
         let col = if portrait {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.08, 0.1)), rect.lerp_inside(vec2(0.92, 0.7)))
+            Rect::from_min_max(rect.lerp_inside(vec2(0.08, 0.3)), rect.lerp_inside(vec2(0.92, 0.88)))
         } else {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.28, 0.12)), rect.lerp_inside(vec2(0.86, 0.86)))
+            Rect::from_min_max(rect.lerp_inside(vec2(0.36, 0.12)), rect.lerp_inside(vec2(0.92, 0.86)))
         };
         let head = Text::new(h * 0.018, draw::semibold()).spacing(1.5).truncate(col.width()).center().layout(&painter, format!("{title}  ·  {artist}"));
         draw::paint(&painter, pos2(col.center().x, col.top()), &head, draw::rgb(look.accent, 0.45));
@@ -1135,6 +1199,81 @@ impl LyricApp {
         self.lyrics_area_in(ui, area, &style, look);
         let bar = Rect::from_min_max(pos2(col.left() + col.width() * 0.2, rect.bottom() - h * 0.06), pos2(col.right() - col.width() * 0.2, rect.bottom() - h * 0.035));
         self.stage_progress(&painter, bar, look);
+    }
+
+    /// The night clock: the time in large thin digits, the date, and (with
+    /// `calendar`) this month with today marked. Centered in `r`.
+    fn night_clock(&self, painter: &Painter, r: Rect, look: &Look, es: bool, calendar: bool) {
+        let now = crate::clock::now();
+        let prefs = crate::clock::prefs(es);
+        let h = painter.clip_rect().height();
+        let ink = |a: f32| draw::rgb(look.fg, a);
+        let gold = |a: f32| draw::rgb(look.accent, a);
+        let x0 = r.left();
+        let w = r.width();
+
+        let (time, ampm) = crate::clock::time_text(&now, prefs.h24);
+        let big = (h * if calendar { 0.13 } else { 0.09 }).min(w * if ampm.is_empty() { 0.34 } else { 0.29 });
+        let tg = Text::new(big, draw::thin()).spacing(-big * 0.02).layout(painter, time.clone());
+        let date = Text::new(h * 0.024, draw::semibold()).truncate(w).layout(painter, crate::clock::long_date(&now, es));
+
+        // Calendar grid size, so the whole block can be centered.
+        let cell = (w / 7.0).min(h * 0.05);
+        let weeks = (crate::clock::first_weekday(&now) + 7 - prefs.first_day) % 7 + crate::clock::days_in_month(now.year, now.month);
+        let rows = weeks.div_ceil(7);
+        let cal_h = if calendar { h * 0.05 + cell * (rows as f32 + 1.0) + h * 0.06 } else { 0.0 };
+        let block = tg.size().y + date.size().y + h * 0.01 + cal_h;
+        let mut y = if calendar { r.center().y - block / 2.0 } else { r.top() };
+        let left = if calendar { x0 } else { r.center().x - tg.size().x / 2.0 };
+
+        // Hours and minutes, with a colon that softly pulses with the seconds.
+        let (hh, mm) = time.split_once(':').unwrap_or((&time, ""));
+        let part = |s: &str| Text::new(big, draw::thin()).spacing(-big * 0.02).layout(painter, s.to_string());
+        let (hg, cg, mg) = (part(hh), part(":"), part(mm));
+        let pulse = 0.35 + 0.45 * (0.5 + 0.5 * (painter.ctx().input(|i| i.time) as f32 * std::f32::consts::PI).cos());
+        draw::paint(painter, pos2(left, y), &hg, ink(0.82));
+        draw::paint(painter, pos2(left + hg.size().x, y - big * 0.04), &cg, gold(pulse));
+        draw::paint(painter, pos2(left + hg.size().x + cg.size().x, y), &mg, ink(0.82));
+        if !ampm.is_empty() {
+            let ag = Text::new(big * 0.22, draw::semibold()).spacing(2.0).layout(painter, ampm);
+            draw::paint(painter, pos2(left + tg.size().x + big * 0.08, y + tg.size().y * 0.62), &ag, gold(0.6));
+        }
+        y += tg.size().y + h * 0.004;
+        let dx = if calendar { x0 + big * 0.04 } else { r.center().x - date.size().x / 2.0 };
+        draw::paint(painter, pos2(dx, y), &date, gold(0.72));
+        y += date.size().y;
+        if !calendar {
+            return;
+        }
+
+        y += h * 0.035;
+        painter.line_segment([pos2(x0 + big * 0.04, y), pos2(x0 + cell * 7.0, y)], Stroke::new(1.0, gold(0.16)));
+        y += h * 0.025;
+        let month = format!("{} {}", crate::clock::month_name(now.month, es), now.year).to_uppercase();
+        let mg = Text::new(h * 0.015, draw::semibold()).spacing(3.0).layout(painter, month);
+        draw::paint(painter, pos2(x0 + big * 0.04, y), &mg, ink(0.5));
+        y += mg.size().y + h * 0.02;
+
+        let fs = (cell * 0.36).min(h * 0.019);
+        let at = |col: u32, row: f32| pos2(x0 + (col as f32 + 0.5) * cell, y + (row + 0.5) * cell);
+        for c in 0..7 {
+            let g = Text::new(fs * 0.85, draw::semibold()).center().layout(painter, crate::clock::weekday_initial((c + prefs.first_day) % 7, es));
+            let p = at(c, 0.0);
+            draw::paint(painter, pos2(p.x, p.y - g.size().y / 2.0), &g, gold(0.45));
+        }
+        let offset = (crate::clock::first_weekday(&now) + 7 - prefs.first_day) % 7;
+        for d in 1..=crate::clock::days_in_month(now.year, now.month) {
+            let k = offset + d - 1;
+            let p = at(k % 7, 1.0 + (k / 7) as f32);
+            let today = d == now.day;
+            if today {
+                painter.circle_filled(p, cell * 0.38, gold(0.2));
+                painter.circle_stroke(p, cell * 0.38, Stroke::new(1.0, gold(0.55)));
+            }
+            let g = Text::new(fs, if today { draw::bold() } else { egui::FontFamily::Proportional }).center().layout(painter, d.to_string());
+            let a = if today { 0.95 } else if d < now.day { 0.28 } else { 0.6 };
+            draw::paint(painter, pos2(p.x, p.y - g.size().y / 2.0), &g, if today { gold(a) } else { ink(a) });
+        }
     }
 
     /// A scene over its painting: the deck and lyrics are placed where the
@@ -1168,7 +1307,11 @@ impl LyricApp {
             // The spotlight's spill on the table.
             stage::glow(&painter, c + vec2(0.2 * s, 0.0), vec2(s * 1.9, s * 0.9), draw::rgb([1.0, 0.85, 0.6], 0.08));
         }
-        stage::draw_deck(&painter, c, s, art.deck_sy, &self.deck, &scene.deck_style(), label, t, grid);
+        let real = if scene == Scene::Cafe { self.scene_art.real_deck.get(ui.ctx()) } else { None };
+        match real {
+            Some(tex) => stage::draw_real_deck(&painter, stage::trim_inside(fit.rect(art.deck), safe), &self.deck, &tex, label, scene.deck_style().accent),
+            None => stage::draw_deck(&painter, c, s, art.deck_sy, &self.deck, &scene.deck_style(), label, t, grid),
+        }
 
         let mut col = stage::keep_inside(fit.rect(art.text), safe);
         let h = rect.height();
@@ -1201,10 +1344,10 @@ impl LyricApp {
                 let head = Text::new(h * 0.016, draw::semibold()).spacing(3.0).truncate(col.width() * 0.9).center().layout(&painter, format!("{}  ·  {}", title.to_uppercase(), artist.to_uppercase()));
                 draw::shadow(&painter, pos2(col.center().x, col.top()), &head, 0.8, look.shadow_color());
                 draw::paint(&painter, pos2(col.center().x, col.top()), &head, look.ink(0.85));
-                let area = Rect::from_min_max(pos2(col.left(), col.top() + h * 0.07), pos2(col.right(), col.bottom() - h * 0.08));
+                let area = Rect::from_min_max(pos2(col.left(), col.top() + h * 0.07), pos2(col.right(), col.bottom() - h * 0.12));
                 self.karaoke_guided(ui, area, look, 1.0);
-                let bar = Rect::from_min_max(pos2(col.left() + col.width() * 0.18, col.bottom() - h * 0.03), pos2(col.right() - col.width() * 0.18, col.bottom()));
-                self.stage_progress(&painter, bar, look);
+                let wave = Rect::from_min_max(pos2(col.left() + col.width() * 0.08, col.bottom() - h * 0.075), pos2(col.right() - col.width() * 0.08, col.bottom()));
+                self.stage_wave(&painter, wave, look);
             }
             Scene::Home => {
                 // A soft shade on the firelit wall so the lyrics read clearly.
@@ -1217,6 +1360,71 @@ impl LyricApp {
                 self.lyrics_area_in(ui, area, &style, look);
             }
             Scene::Night => {}
+        }
+    }
+
+    /// The song as a SoundCloud-style waveform (louder choruses, quiet
+    /// breaks), lit up to where it's playing, with times on both ends.
+    fn stage_wave(&mut self, painter: &Painter, r: Rect, look: &Look) {
+        let (pos, dur) = match &self.now {
+            Some(n) => (self.clock.now(), n.track.duration_ms as f64),
+            None => (0.0, 0.0),
+        };
+        let th = (r.height() * 0.24).max(10.0);
+        let tl = Text::new(th, draw::semibold()).layout(painter, fmt_time(pos));
+        let tr = Text::new(th, draw::semibold()).layout(painter, fmt_time(dur));
+        let base = r.top() + r.height() * 0.7;
+        draw::shadow(painter, pos2(r.left(), base - tl.size().y / 2.0), &tl, 0.5, look.shadow_color());
+        draw::paint(painter, pos2(r.left(), base - tl.size().y / 2.0), &tl, look.ink(0.7));
+        draw::shadow(painter, pos2(r.right() - tr.size().x, base - tr.size().y / 2.0), &tr, 0.5, look.shadow_color());
+        draw::paint(painter, pos2(r.right() - tr.size().x, base - tr.size().y / 2.0), &tr, look.ink(0.5));
+        let wl = r.left() + tl.size().x.max(tr.size().x) + 18.0;
+        let wr = r.right() - tl.size().x.max(tr.size().x) - 18.0;
+        let (bw, gap) = (3.0_f32, 2.0_f32);
+        let n = (((wr - wl) / (bw + gap)) as usize).max(8);
+
+        // Rebuilt only when the song or the width changes.
+        let key = {
+            let mut hs = std::collections::hash_map::DefaultHasher::new();
+            if let Some(nw) = &self.now {
+                nw.track.title.hash(&mut hs);
+                nw.track.artist.hash(&mut hs);
+                nw.track.duration_ms.hash(&mut hs);
+            }
+            matches!(&self.lyrics, LyricsState::Ready(Lyrics::Synced(_))).hash(&mut hs);
+            hs.finish()
+        };
+        if self.wave.as_ref().is_none_or(|(k, m, _)| *k != key || *m != n) {
+            let lines: &[LyricLine] = match &self.lyrics {
+                LyricsState::Ready(Lyrics::Synced(src)) => src,
+                _ => &[],
+            };
+            self.wave = Some((key, n, karaoke::song_wave(lines, dur.max(1.0), key, n)));
+        }
+        let Some((_, _, levels)) = &self.wave else { return };
+
+        let up = r.height() * 0.62;
+        let down = r.height() * 0.28;
+        let played = if dur > 0.0 { (pos / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let px = wl + (wr - wl) * played;
+        for (i, v) in levels.iter().enumerate() {
+            let x = wl + i as f32 * (bw + gap);
+            let top = Rect::from_min_max(pos2(x, base - (v * up).max(2.0)), pos2(x + bw, base - 1.0));
+            let low = Rect::from_min_max(pos2(x, base + 1.0), pos2(x + bw, base + (v * down).max(1.0)));
+            let lit = ((px - x) / bw).clamp(0.0, 1.0);
+            if lit < 1.0 {
+                painter.rect_filled(top, 0.0, look.ink(0.32));
+                painter.rect_filled(low, 0.0, look.ink(0.12));
+            }
+            if lit > 0.0 {
+                let cut = |b: Rect| Rect::from_min_max(b.min, pos2(b.left() + bw * lit, b.bottom()));
+                painter.rect_filled(cut(top), 0.0, draw::rgb(look.accent, 0.95));
+                painter.rect_filled(cut(low), 0.0, draw::rgb(look.accent, 0.4));
+            }
+        }
+        // The playhead: a soft glow where the song is.
+        if dur > 0.0 {
+            stage::glow(painter, pos2(px, base - up * 0.3), vec2(16.0, up * 0.7), draw::rgb(look.accent, 0.18));
         }
     }
 
@@ -1445,13 +1653,6 @@ impl eframe::App for LyricApp {
         eframe::set_value(storage, "settings", &self.settings);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // A downloaded update installs quietly once Karalume has closed.
-        if self.settings.auto_update {
-            self.updater.install(false);
-        }
-    }
-
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_passthrough(ctx);
 
@@ -1630,20 +1831,13 @@ impl eframe::App for LyricApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let rect = ui.max_rect();
-        if let Some(found) = self.updater.poll() {
-            let es = crate::guide::system_is_spanish();
-            let msg = match found {
-                crate::update::Update::Ready { version, .. } if self.settings.auto_update => {
-                    if es { format!("Karalume {version} se instalará al cerrar") } else { format!("Karalume {version} installs when you close") }
-                }
-                crate::update::Update::Ready { version, .. } | crate::update::Update::Available { version, .. } => {
-                    if es { format!("Hay una versión nueva: {version}") } else { format!("New version available: {version}") }
-                }
-            };
-            self.show_toast(&msg);
+        // A new version: ask, never install on our own.
+        if self.updater.poll().is_some() {
+            self.asking_update = true;
         }
         if self.stage && self.guide.is_none() {
             self.ui_stage(ui, rect);
+            self.update_prompt(ui, rect);
             // Night runs at 30 fps: nothing in it moves fast.
             let ms = if self.settings.scene == Scene::Night { 33 } else { 16 };
             ui.ctx().request_repaint_after(Duration::from_millis(ms));
@@ -1663,9 +1857,10 @@ impl eframe::App for LyricApp {
             Mode::Player => self.ui_player(ui, rect),
             Mode::Widget => self.ui_widget(ui, rect),
         };
-        if self.settings.mode == Mode::Player && !self.show_panel {
+        if self.settings.mode == Mode::Player && !self.show_panel && !self.asking_update {
             self.update_pill(ui, rect);
         }
+        self.update_prompt(ui, rect);
         let lava_visible = self.look.lava > 0.01
             && (self.settings.mode == Mode::Player || self.settings.widget_opacity > 0.0);
         let ctx = ui.ctx();

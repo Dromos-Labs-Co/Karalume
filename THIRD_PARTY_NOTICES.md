@@ -103,7 +103,7 @@ Other fonts the app shows (Segoe UI, Georgia, Impact, Ink Free, Century Gothic, 
 
 ## Scene artwork
 
-The painted and pixel-art backgrounds of the fullscreen turntable scenes (`assets/scenes/*.jpg`, `assets/scenes/*.png`) were generated for Karalume with ElevenLabs image generation (GPT Image 2.6) under the publisher's ElevenLabs subscription, and are distributed as part of Karalume.
+The painted and pixel-art backgrounds of the fullscreen turntable scenes (`assets/scenes/*.jpg`, `assets/scenes/*.png`) were generated for Karalume with ElevenLabs image generation (GPT Image 2.6), and the café's photographic turntable (`assets/scenes/*-real*.webp`) with ElevenLabs image generation (Seedream 5.5), under the publisher's ElevenLabs subscription, and are distributed as part of Karalume.
 
 ## Rust libraries
 
