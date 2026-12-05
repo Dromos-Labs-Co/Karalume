@@ -273,12 +273,17 @@ pub fn textured_rounded(painter: &Painter, rect: Rect, radius: f32, tex: egui::T
     painter.add(Shape::mesh(mesh));
 }
 
-/// A slow metaball "lava lamp" rendered into a small texture each frame; the
-/// GPU's bilinear upscale gives it soft, blurry edges for free.
+/// A slow metaball "lava lamp" rendered into a small texture; the GPU's
+/// bilinear upscale gives it soft, blurry edges for free. It moves slowly,
+/// so it's redrawn at most 30 times a second, however fast the screen is.
 #[derive(Default)]
 pub struct Lava {
     tex: Option<TextureHandle>,
+    /// When the texture was drawn, and at what size.
+    made: Option<(f64, [usize; 2])>,
 }
+
+const LAVA_EVERY: f64 = 1.0 / 30.0;
 
 // (x speed, y speed, x phase, y phase, radius)
 const BLOBS: [(f32, f32, f32, f32, f32); 6] = [
@@ -294,6 +299,13 @@ impl Lava {
     pub fn render(&mut self, ctx: &egui::Context, size: egui::Vec2, look: &Look, time: f64) -> &TextureHandle {
         let w = ((size.x / 6.0) as usize).clamp(16, 160);
         let h = ((size.y / 6.0) as usize).clamp(12, 160);
+        if let (Some(_), Some((at, dims))) = (&self.tex, self.made)
+            && dims == [w, h]
+            && (0.0..LAVA_EVERY).contains(&(time - at))
+        {
+            return self.tex.as_ref().expect("lava texture");
+        }
+        self.made = Some((time, [w, h]));
         let t = time as f32 * 0.9;
         // Area-based so blobs stay lava-sized in the short, wide widget too.
         let unit = ((w * h) as f32).sqrt() * 0.8;

@@ -155,6 +155,10 @@ pub struct LyricApp {
     updater: crate::update::Updater,
     /// A new version was found and the user hasn't answered yet.
     asking_update: bool,
+    /// When the last frame was scheduled (for the frame-rate ceiling).
+    frame_at: Instant,
+    show_fps: bool,
+    fps_frames: std::collections::VecDeque<Instant>,
 }
 
 const OPACITY_STEPS: [f32; 4] = [0.0, 0.3, 0.55, 0.8];
@@ -284,6 +288,9 @@ impl LyricApp {
             scene_art: stage::SceneArt::default(),
             updater: crate::update::Updater::start(cc.egui_ctx.clone()),
             asking_update: false,
+            frame_at: Instant::now(),
+            show_fps: std::env::var_os("KARALUME_FPS").is_some(),
+            fps_frames: std::collections::VecDeque::new(),
         }
     }
 
@@ -1071,6 +1078,46 @@ impl LyricApp {
 }
 
 impl LyricApp {
+    /// Schedules the next frame. While something moves, frames follow the
+    /// display (vsync paces them at 60, 120, 144, 240 Hz…), so motion is as
+    /// smooth as the screen allows. Timed repaints aren't used for that:
+    /// Windows' ~15.6 ms timer turns "in 16 ms" into ~31 ms, about 30 fps.
+    /// While a game has the mouse, Karalume holds itself to 60 fps to leave
+    /// the GPU to the game; at rest it wakes only a few times a second. A
+    /// 250 fps ceiling guards against drivers that don't honor vsync.
+    fn next_frame(&mut self, ctx: &egui::Context, moving: bool) {
+        if !moving {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            return;
+        }
+        let cap = if self.passthrough { 60.0 } else { 250.0 };
+        let min = Duration::from_secs_f64(1.0 / cap);
+        let spent = self.frame_at.elapsed();
+        if spent < min {
+            // std's sleep uses a high-resolution timer on Windows 10+.
+            std::thread::sleep(min - spent);
+        }
+        self.frame_at = Instant::now();
+        ctx.request_repaint();
+    }
+
+    /// With KARALUME_FPS set: frames per second in a corner, for testing.
+    fn fps_readout(&mut self, ui: &Ui, rect: Rect) {
+        if !self.show_fps {
+            return;
+        }
+        let now = Instant::now();
+        self.fps_frames.push_back(now);
+        while self.fps_frames.front().is_some_and(|t| now - *t > Duration::from_secs(1)) {
+            self.fps_frames.pop_front();
+        }
+        let painter = ui.painter();
+        let g = Text::new(13.0, draw::bold()).layout(painter, format!("{} fps", self.fps_frames.len()));
+        let r = Rect::from_min_size(rect.left_bottom() + vec2(10.0, -30.0), g.size() + vec2(12.0, 6.0));
+        painter.rect_filled(r, 4.0, draw::black(0.6));
+        draw::paint(painter, r.min + vec2(6.0, 3.0), &g, draw::white(0.9));
+    }
+
     /// While a game hides or locks the mouse, let clicks go straight through
     /// the window; it becomes clickable again once the game releases the
     /// mouse (paused, menu open, alt-tab). A short grace period avoids
@@ -1894,9 +1941,8 @@ impl eframe::App for LyricApp {
         if self.stage && self.guide.is_none() {
             self.ui_stage(ui, rect);
             self.update_prompt(ui, rect);
-            // Night runs at 30 fps: nothing in it moves fast.
-            let ms = if self.settings.scene == Scene::Night { 33 } else { 16 };
-            ui.ctx().request_repaint_after(Duration::from_millis(ms));
+            self.fps_readout(ui, rect);
+            self.next_frame(ui.ctx(), true);
             return;
         }
         if self.guide.is_some() {
@@ -1906,7 +1952,7 @@ impl eframe::App for LyricApp {
                 self.guide = None;
                 self.settings.guide_done = true;
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            self.next_frame(ui.ctx(), true);
             return;
         }
         let animating = match self.settings.mode {
@@ -1919,12 +1965,8 @@ impl eframe::App for LyricApp {
         self.update_prompt(ui, rect);
         let lava_visible = self.look.lava > 0.01
             && (self.settings.mode == Mode::Player || self.settings.widget_opacity > 0.0);
-        let ctx = ui.ctx();
-        if animating || self.clock.playing || lava_visible {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
+        self.fps_readout(ui, rect);
+        self.next_frame(ui.ctx(), animating || self.clock.playing || lava_visible);
     }
 }
 
