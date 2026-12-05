@@ -10,6 +10,8 @@ mod draw;
 mod fonts;
 mod lyrics;
 mod media;
+mod paths;
+mod guide;
 mod romanize;
 
 use eframe::egui;
@@ -27,6 +29,7 @@ fn main() -> eframe::Result {
             .with_transparent(true)
             .with_resizable(true)
             .with_always_on_top(),
+        persistence_path: paths::portable_settings_file(),
         ..Default::default()
     };
     eframe::run_native(
@@ -46,6 +49,9 @@ fn app_icon() -> egui::IconData {
 
 /// The app used to be called LyricFloat: keep its settings and lyrics cache.
 fn migrate_old_data() {
+    if paths::portable_dir().is_some() {
+        return;
+    }
     let Some(base) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) else { return };
     let (old, new) = (base.join("LyricFloat"), base.join("Karalume"));
     if old.is_dir() && !new.exists() {

@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "karalume"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "any_ascii",
  "eframe",
@@ -1637,7 +1637,6 @@ dependencies = [
  "log",
  "md5",
  "memchr",
- "memmap2",
  "once_cell",
  "rand",
  "rayon",

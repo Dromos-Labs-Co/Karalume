@@ -39,6 +39,8 @@ struct Settings {
     romanize: bool,
     player_size: [f32; 2],
     widget_size: [f32; 2],
+    /// The first-run guide has been seen (or skipped).
+    guide_done: bool,
 }
 
 impl Default for Settings {
@@ -55,6 +57,7 @@ impl Default for Settings {
             romanize: true,
             player_size: [400.0, 640.0],
             widget_size: [680.0, 190.0],
+            guide_done: false,
         }
     }
 }
@@ -131,6 +134,7 @@ pub struct LyricApp {
     passthrough: bool,
     /// Last time another app had the mouse captured.
     captured_at: Option<Instant>,
+    guide: Option<crate::guide::Guide>,
 }
 
 const OPACITY_STEPS: [f32; 4] = [0.0, 0.3, 0.55, 0.8];
@@ -146,6 +150,8 @@ impl LyricApp {
             .unwrap_or_default();
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut open_panel = false;
+        let mut open_guide = !settings.guide_done;
+        let mut guide_step = 0;
         let mut demo = None;
         for (i, arg) in args.iter().enumerate() {
             let value = args.get(i + 1).map(|v| v.to_lowercase()).unwrap_or_default();
@@ -153,6 +159,10 @@ impl LyricApp {
                 "--widget" => settings.mode = Mode::Widget,
                 "--player" => settings.mode = Mode::Player,
                 "--panel" => open_panel = true,
+                "--guide" => {
+                    open_guide = true;
+                    guide_step = value.parse::<usize>().map_or(0, |n| n.saturating_sub(1));
+                }
                 // --demo "Artist" "Title" <start second> [duration]: simulate a track, no player needed.
                 "--demo" => {
                     let artist = args.get(i + 1).cloned().unwrap_or_default();
@@ -188,6 +198,11 @@ impl LyricApp {
         if !settings.always_on_top {
             cc.egui_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
         }
+        if open_guide {
+            // The guide is laid out for the player card.
+            settings.mode = Mode::Player;
+            settings.player_size = guide_size(settings.player_size);
+        }
         let size = match settings.mode {
             Mode::Player => settings.player_size,
             Mode::Widget => settings.widget_size,
@@ -218,6 +233,7 @@ impl LyricApp {
             toast: None,
             passthrough: false,
             captured_at: None,
+            guide: open_guide.then(|| crate::guide::Guide::at(guide_step)),
         }
     }
 
@@ -282,6 +298,14 @@ impl LyricApp {
         };
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.into()));
         self.scroll = f32::NAN;
+    }
+
+    fn open_guide(&mut self, ctx: &egui::Context) {
+        self.set_mode(ctx, Mode::Player);
+        let size = guide_size(ctx.input(|i| i.viewport().inner_rect).map_or(self.settings.player_size, |r| [r.width(), r.height()]));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.into()));
+        self.show_panel = false;
+        self.guide = Some(crate::guide::Guide::new());
     }
 
     fn toggle_pin(&mut self, ctx: &egui::Context) {
@@ -481,6 +505,10 @@ impl LyricApp {
         bx -= bs + 2.0;
         if header_btn(ui, bx, "panel", "Themes, fonts & karaoke", Icon::Palette) {
             self.show_panel = !self.show_panel;
+        }
+        bx -= bs + 2.0;
+        if text_button(ui, Rect::from_min_size(pos2(bx + 3.0, by + 3.0), vec2(bs - 6.0, bs - 6.0)), "guide", "?", "Quick guide (F1)", ink, 1.0).clicked() {
+            self.open_guide(&ctx);
         }
 
         let source = self.now.as_ref().map(|n| n.track.source.to_uppercase()).unwrap_or_default();
@@ -978,6 +1006,12 @@ impl eframe::App for LyricApp {
             self.toast = None;
         }
 
+        if ctx.input(|i| i.key_pressed(Key::F1)) && self.guide.is_none() {
+            self.open_guide(ctx);
+        }
+        if self.guide.is_some() {
+            return;
+        }
         let keys = ctx.input(|i| {
             [Key::W, Key::P, Key::O, Key::OpenBracket, Key::CloseBracket, Key::Equals, Key::Minus, Key::K, Key::R, Key::T, Key::F, Key::Escape, Key::L]
                 .map(|k| i.key_pressed(k))
@@ -1028,6 +1062,16 @@ impl eframe::App for LyricApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let rect = ui.max_rect();
+        if self.guide.is_some() {
+            let lava = self.lava_texture(ui.ctx(), rect.size());
+            let look = self.look;
+            if self.guide.as_mut().is_some_and(|g| g.ui(ui, rect, &look, lava.as_ref())) {
+                self.guide = None;
+                self.settings.guide_done = true;
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            return;
+        }
         let animating = match self.settings.mode {
             Mode::Player => self.ui_player(ui, rect),
             Mode::Widget => self.ui_widget(ui, rect),
@@ -1324,6 +1368,11 @@ fn resize_grip(ui: &mut Ui, rect: Rect, ink: [f32; 3], alpha: f32) {
 }
 
 // ---------------------------------------------------------------- utils
+
+/// At least big enough for the guide's cards.
+fn guide_size(s: [f32; 2]) -> [f32; 2] {
+    [s[0].max(380.0), s[1].max(600.0)]
+}
 
 fn hash_bytes(b: &[u8]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();

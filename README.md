@@ -64,7 +64,14 @@
 
 ### Download
 
-Get the latest **`Karalume-…-windows-x64.zip`** from [**Releases**](https://github.com/Dromos-Labs-Co/Karalume/releases/latest), unzip it and run `karalume.exe`. There's nothing to install.
+Get the latest version from [**Releases**](https://github.com/Dromos-Labs-Co/Karalume/releases/latest). There are two versions:
+
+| | File | Best for |
+|---|---|---|
+| 💿 **Installer** | `Karalume-vX.Y.Z-setup.exe` | Most people. Adds Karalume to the Start menu, can start it with Windows, and doesn't ask for administrator rights. To update, run the new setup: it installs over the old version and keeps your settings. |
+| 🎒 **Portable** | `Karalume-vX.Y.Z-portable.zip` | Using Karalume without installing it, for example from a USB stick. Unzip it anywhere and run `karalume.exe`. Settings are kept in the `Karalume Data` folder next to it. To update, replace `karalume.exe`. |
+
+The first time you open Karalume, a short guide shows you how it works. Press <kbd>F1</kbd> to see it again.
 
 > [!NOTE]
 > The executable isn't code-signed yet, so Windows SmartScreen may warn you the first time. Click **More info → Run anyway**.
@@ -84,6 +91,8 @@ cargo run --release
 
 The app is built to `target\release\karalume.exe`, with its icon embedded. You can copy that one file anywhere and run it. The first build downloads the Japanese dictionary from lindera.dev once.
 
+To build the installer and the portable zip into `dist\`, install [Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `scripts\package.ps1`.
+
 Play a song in any app and Karalume picks it up within a second.
 
 ### Launch options
@@ -101,6 +110,7 @@ karalume.exe --widget --theme album --karaoke neon --font auto --opacity 0
 | `--opacity <0..1>` | Background opacity of the widget |
 | `--romanize on\|off` | Pronunciation subtitles |
 | `--panel` | Open the customization panel |
+| `--guide [page]` | Open the quick guide, optionally on a given page (1–5) |
 | `--demo "Artist" "Title" <start> [duration]` | Simulate a song, for testing without a player |
 
 ## ⌨️ Controls
@@ -116,6 +126,7 @@ karalume.exe --widget --theme album --karaoke neon --font auto --opacity 0
 | Text size | <kbd>-</kbd> / <kbd>=</kbd>, or the A− / A+ buttons |
 | Pronunciation subtitles on/off | <kbd>L</kbd>, or the あ button in the widget |
 | Retry lyrics lookup | <kbd>R</kbd> |
+| Quick guide | <kbd>F1</kbd>, or the ? button in the player |
 | Move / resize | Drag anywhere / use the grip in the bottom-right corner |
 
 Settings, window size and position are saved between runs.
@@ -186,7 +197,8 @@ Windows media controls ──► current song + position
 ```
 
 - Written in Rust with [egui](https://github.com/emilk/egui), and runs as a single native `.exe`.
-- Lyrics are cached in `%APPDATA%\Karalume\cache`, so songs you've already played load instantly and work offline.
+- Lyrics are cached in `%APPDATA%\Karalume\cache` (or in `Karalume Data\cache` for the portable version), so songs you've already played load instantly and work offline.
+- While a game has the mouse (cursor hidden or locked to its window), Karalume lets clicks pass through so it never interrupts the game. Pause the game or open its menu to use the widget.
 - No accounts, no API keys, no telemetry.
 
 > [!TIP]

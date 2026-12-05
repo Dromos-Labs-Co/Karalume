@@ -1,0 +1,14 @@
+Karalume - portable mode / modo portable
+
+EN: This file makes Karalume keep its settings and lyrics cache in the
+"Karalume Data" folder next to karalume.exe instead of in your user profile.
+Copy this whole folder anywhere (even a USB stick). To update, replace
+karalume.exe with the new one; your settings stay. Delete this file to make
+Karalume use %APPDATA%\Karalume like the installed version.
+
+ES: Este archivo hace que Karalume guarde sus ajustes y la caché de letras
+en la carpeta "Karalume Data", junto a karalume.exe, en lugar de en tu
+perfil de usuario. Puedes copiar esta carpeta a cualquier lugar (incluso a
+una memoria USB). Para actualizar, reemplaza karalume.exe por el nuevo; tus
+ajustes se conservan. Si borras este archivo, Karalume usará
+%APPDATA%\Karalume como la versión instalada.

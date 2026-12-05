@@ -299,15 +299,13 @@ pub(crate) fn normalize(s: &str) -> String {
 }
 
 fn cache_path(track: &Track) -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    let base = crate::paths::data_dir()?;
     let name: String = format!("{} - {}", track.artist, track.title)
         .chars()
         .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' })
         .take(120)
         .collect();
-    Some(base.join("Karalume").join("cache").join(format!("{}.json", name.trim())))
+    Some(base.join("cache").join(format!("{}.json", name.trim())))
 }
 
 #[cfg(test)]
