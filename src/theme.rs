@@ -170,7 +170,7 @@ pub fn target(theme: ThemeId, track_key: &str, album: Option<&AlbumColors>) -> L
                 l
             }
         },
-        ThemeId::Karalume => flat(0x1D1830, 0x14101F, 0xF5F2FF, 0xE8FF59, 0x8C85A8, false),
+        ThemeId::Karalume => flat(0x2E1D15, 0x140D0B, 0xF4EBDD, 0xE0483B, 0x8F7465, false),
         ThemeId::Midnight => flat(0x161821, 0x0A0B0F, 0xF3F4F8, 0x8AB4FF, 0xC4A7FF, false),
         ThemeId::Mono => flat(0x1E1E1E, 0x111111, 0xFAFAFA, 0xFFFFFF, 0x9A9A9A, false),
         ThemeId::Paper => flat(0xF7F4EC, 0xEAE4D8, 0x1E1C19, 0xE4572E, 0x2E86AB, true),
@@ -365,6 +365,8 @@ pub enum FontMood {
     Aggressive,
     Chill,
     Electric,
+    /// Pixel lettering for the 8-bit scene (not offered in the menu).
+    Pixel,
 }
 
 impl FontMood {
@@ -385,6 +387,7 @@ impl FontMood {
             FontMood::Aggressive => "Aggressive",
             FontMood::Chill => "Chill",
             FontMood::Electric => "Electric",
+            FontMood::Pixel => "Pixel",
         }
     }
 
@@ -408,6 +411,7 @@ impl FontMood {
             FontMood::Aggressive => "mood-aggressive",
             FontMood::Chill => "mood-chill",
             FontMood::Electric => "mood-electric",
+            FontMood::Pixel => "mood-pixel",
         };
         FontFamily::Name(name.into())
     }
@@ -418,6 +422,7 @@ impl FontMood {
             FontMood::Aggressive => 1.06,
             FontMood::Chill => 1.12,
             FontMood::Electric => 0.94,
+            FontMood::Pixel => 1.08,
             _ => 1.0,
         }
     }
@@ -426,6 +431,7 @@ impl FontMood {
         match self {
             FontMood::Aggressive => 0.6,
             FontMood::Electric => 1.0,
+            FontMood::Pixel => 0.5,
             _ => 0.0,
         }
     }

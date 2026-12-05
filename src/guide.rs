@@ -29,6 +29,7 @@ const ES: [Page; 5] = [
             (&["W"], "Cambiar reproductor ↔ widget (o doble clic)"),
             (&["P"], "Mantener siempre encima"),
             (&["O"], "Opacidad del fondo del widget"),
+            (&["F11"], "Pantalla completa con tocadiscos"),
         ],
         tip: "",
     },
@@ -75,6 +76,7 @@ const EN: [Page; 5] = [
             (&["W"], "Switch player ↔ widget (or double-click)"),
             (&["P"], "Keep always on top"),
             (&["O"], "Widget background opacity"),
+            (&["F11"], "Fullscreen turntable"),
         ],
         tip: "",
     },
@@ -289,12 +291,12 @@ fn link(ui: &mut Ui, r: Rect, id: &str, g: &std::sync::Arc<egui::Galley>, look: 
 }
 
 #[cfg(windows)]
-fn system_is_spanish() -> bool {
+pub(crate) fn system_is_spanish() -> bool {
     // Primary language id 0x0A is Spanish (any region).
     unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3FF == 0x0A }
 }
 
 #[cfg(not(windows))]
-fn system_is_spanish() -> bool {
+pub(crate) fn system_is_spanish() -> bool {
     std::env::var("LANG").is_ok_and(|l| l.starts_with("es"))
 }

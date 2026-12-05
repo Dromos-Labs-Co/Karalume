@@ -4,8 +4,8 @@ from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = sys.argv[1]
 ICON = Image.open(ROOT + "/assets/icon-512.png").convert("RGBA")
-TOP, BOT = (0x1D, 0x18, 0x30), (0x14, 0x10, 0x1F)
-LIME = (0xE8, 0xFF, 0x59)
+TOP, BOT = (0x2E, 0x1D, 0x15), (0x14, 0x0D, 0x0B)
+GLOW = (0xE0, 0x48, 0x3B)
 
 
 def panel(w, h):
@@ -16,7 +16,7 @@ def panel(w, h):
         d.line([(0, y), (w, y)], fill=tuple(int(a + (b - a) * t) for a, b in zip(TOP, BOT)))
     glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     r = w * 0.55
-    ImageDraw.Draw(glow).ellipse([w / 2 - r, h * 0.34 - r, w / 2 + r, h * 0.34 + r], fill=LIME + (40,))
+    ImageDraw.Draw(glow).ellipse([w / 2 - r, h * 0.34 - r, w / 2 + r, h * 0.34 + r], fill=GLOW + (40,))
     im = im.convert("RGBA")
     im.alpha_composite(glow.filter(ImageFilter.GaussianBlur(r * 0.5)))
     s = int(w * 0.62)

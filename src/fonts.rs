@@ -1,5 +1,6 @@
 //! Karalume's brand fonts (DM Sans for the interface, Bricolage Grotesque for
-//! headlines and the default lyrics look) are bundled. Windows' own fonts give
+//! headlines and the default lyrics look, Pixelify Sans for the 8-bit scene)
+//! are bundled. Windows' own fonts give
 //! one expressive font per
 //! lyric "mood", plus fallbacks so Korean, Japanese, Chinese, Thai, Hindi…
 //! lyrics render instead of showing boxes.
@@ -38,6 +39,7 @@ pub fn install(ctx: &egui::Context) {
     let semibold = bundled(&mut defs, "ui-semibold", include_bytes!("../assets/fonts/DMSans-SemiBold.ttf"));
     let bold = bundled(&mut defs, "ui-bold", include_bytes!("../assets/fonts/DMSans-Bold.ttf"));
     let brand = bundled(&mut defs, "brand", include_bytes!("../assets/fonts/Bricolage-ExtraBold.ttf"));
+    let pixel = bundled(&mut defs, "pixel", include_bytes!("../assets/fonts/PixelifySans.ttf"));
     // Segoe UI covers letters the brand fonts lack (Cyrillic, Greek, Vietnamese…).
     let segoe = load(&mut defs, "ui-segoe", &["segoeuib.ttf", "segoeui.ttf"]);
     let calm = load(&mut defs, "f-calm", &["georgiai.ttf", "constani.ttf", "georgia.ttf"]);
@@ -77,6 +79,7 @@ pub fn install(ctx: &egui::Context) {
         (FontFamily::Name("mood-aggressive".into()), family(&[&aggressive, &bold])),
         (FontFamily::Name("mood-chill".into()), family(&[&chill, &bold])),
         (FontFamily::Name("mood-electric".into()), family(&[&electric, &bold])),
+        (FontFamily::Name("mood-pixel".into()), family(&[&pixel, &bold])),
     ];
     for (f, list) in families {
         defs.families.insert(f, list);

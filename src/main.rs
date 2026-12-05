@@ -13,6 +13,8 @@ mod media;
 mod paths;
 mod guide;
 mod romanize;
+mod stage;
+mod update;
 
 use eframe::egui;
 

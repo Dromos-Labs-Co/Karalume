@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-E8FF59?style=flat-square&labelColor=14101F"></a>
-  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-8C85A8?style=flat-square&labelColor=14101F">
-  <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-F5F2FF?style=flat-square&labelColor=14101F&logo=rust&logoColor=F5F2FF">
-  <img alt="No API keys" src="https://img.shields.io/badge/API%20keys-none%20needed-E8FF59?style=flat-square&labelColor=14101F">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-E0483B?style=flat-square&labelColor=140D0B"></a>
+  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-8F7465?style=flat-square&labelColor=140D0B">
+  <img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-F4EBDD?style=flat-square&labelColor=140D0B&logo=rust&logoColor=F4EBDD">
+  <img alt="No API keys" src="https://img.shields.io/badge/API%20keys-none%20needed-E0483B?style=flat-square&labelColor=140D0B">
 </p>
 
 <p align="center">
@@ -49,6 +49,12 @@
     </td>
   </tr>
   <tr>
+    <td colspan="2" valign="top">
+      <h3>💿 Fullscreen turntable</h3>
+      Press <kbd>F11</kbd> for a turntable that plays along: the platter spins at 33⅓ rpm with the album cover as its label, the tonearm moves across the record as the song goes on and returns to its rest when it ends, and the record is swapped for a new one when the song changes. Pick a scene with <kbd>V</kbd>, each with its own turntable: <b>Café</b> (a sunlit café table with steam rising from the coffee, and an oak deck), <b>Karaoke</b> (a quiet lounge stage under one spotlight, a black-and-gold deck and sing-along lyrics with a 3-2-1 count-in), <b>Home</b> (a starry window and a crackling fire in 8-bit pixel art, with a pixel-art deck and record) or <b>Night</b> (a dark sky with shooting stars, a faint deck and dim yellow-and-white lyrics, made for listening in the dark). The Café, Karaoke and Home backdrops were generated with ElevenLabs, in a 21:9 and a 16:9 version so they fit any screen.
+    </td>
+  </tr>
+  <tr>
     <td valign="top">
       <h3>🈁 Pronunciation subtitles</h3>
       Japanese, Korean, Chinese and other non-Latin lyrics get a small subtitle in Latin letters, so you can sing along even if you can't read the script.
@@ -68,8 +74,8 @@ Get the latest version from [**Releases**](https://github.com/Dromos-Labs-Co/Kar
 
 | | File | Best for |
 |---|---|---|
-| 💿 **Installer** | `Karalume-vX.Y.Z-setup.exe` | Most people. Adds Karalume to the Start menu, can start it with Windows, and doesn't ask for administrator rights. To update, run the new setup: it installs over the old version and keeps your settings. |
-| 🎒 **Portable** | `Karalume-vX.Y.Z-portable.zip` | Using Karalume without installing it, for example from a USB stick. Unzip it anywhere and run `karalume.exe`. Settings are kept in the `Karalume Data` folder next to it. To update, replace `karalume.exe`. |
+| 💿 **Installer** | `Karalume-vX.Y.Z-setup.exe` | Most people. Adds Karalume to the Start menu, can start it with Windows, doesn't ask for administrator rights, and **updates itself**: Karalume checks for new versions, downloads and verifies them, and installs them when you close it (or right away with *Update now*). You can switch to *Ask* in the settings. |
+| 🎒 **Portable** | `Karalume-vX.Y.Z-portable.zip` | Using Karalume without installing it, for example from a USB stick. Unzip it anywhere and run `karalume.exe`. Settings are kept in the `Karalume Data` folder next to it. It tells you when a new version is out; to update, replace `karalume.exe`. |
 
 The first time you open Karalume, a short guide shows you how it works. Press <kbd>F1</kbd> to see it again.
 
@@ -111,7 +117,9 @@ karalume.exe --widget --theme album --karaoke neon --font auto --opacity 0
 | `--romanize on\|off` | Pronunciation subtitles |
 | `--panel` | Open the customization panel |
 | `--guide [page]` | Open the quick guide, optionally on a given page (1–5) |
-| `--demo "Artist" "Title" <start> [duration]` | Simulate a song, for testing without a player |
+| `--stage [scene]` | Open the fullscreen turntable: `cafe`, `karaoke`, `home` or `night` |
+| `--windowed` | With `--stage`, show it in a 1280×720 window instead of fullscreen |
+| `--demo "Artist" "Title" <start> [duration]` | Simulate a song, for testing without a player. When it ends, a "next" song starts so you can see the record swap |
 
 ## ⌨️ Controls
 
@@ -120,6 +128,8 @@ karalume.exe --widget --theme album --karaoke neon --font auto --opacity 0
 | Themes, fonts & karaoke panel | Palette button in the player (<kbd>Esc</kbd> closes it) |
 | Next theme / font / karaoke style | <kbd>T</kbd> / <kbd>F</kbd> / <kbd>K</kbd>, or the palette, Aa and ✦ buttons in the widget |
 | Switch player ↔ widget | Double-click, the window button, or <kbd>W</kbd> |
+| Fullscreen turntable | <kbd>F11</kbd> or the record button in the player. <kbd>Esc</kbd> or double-click to leave |
+| Turntable scene / play-pause | <kbd>V</kbd> / <kbd>Space</kbd> (in fullscreen) |
 | Always on top | Pin button or <kbd>P</kbd> |
 | Widget background opacity | ◐ button or <kbd>O</kbd> |
 | Lyrics too early or late | <kbd>[</kbd> / <kbd>]</kbd> (±0.25 s) |
@@ -149,7 +159,7 @@ Settings, window size and position are saved between runs.
 
 | Theme | Look |
 |---|---|
-| **Karalume** *(default)* | Deep violet background with lyrics that light up in lime |
+| **Karalume** *(default)* | Espresso background with cream lyrics that light up in red |
 | **Album** | Colors from the cover art, moving like a lava lamp |
 | **Aurora** | Each song gets its own color |
 | **Midnight · Mono · Rose · Ocean · Forest · Sunset** | Minimalist dark themes |

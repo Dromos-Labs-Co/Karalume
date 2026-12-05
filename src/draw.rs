@@ -183,6 +183,8 @@ pub enum Icon {
     Opacity,
     Palette,
     Sparkle,
+    /// A vinyl record: opens the fullscreen turntable.
+    Record,
 }
 
 pub fn icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
@@ -231,6 +233,13 @@ pub fn icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
             painter.add(Shape::convex_polygon(pts, c, Stroke::NONE));
             let bx = if next { r.right() - 1.5 } else { r.left() + 1.5 };
             painter.line_segment([pos2(bx, r.top()), pos2(bx, r.bottom())], Stroke::new(2.4, c));
+        }
+        Icon::Record => {
+            let rad = r.width() / 2.0 + 1.0;
+            painter.circle_filled(r.center(), rad, c);
+            painter.circle_stroke(r.center(), rad * 0.68, Stroke::new(0.8, Color32::from_black_alpha(140)));
+            painter.circle_filled(r.center(), rad * 0.32, Color32::from_black_alpha(170));
+            painter.circle_filled(r.center(), rad * 0.1, c);
         }
         Icon::Palette => {
             let rad = r.width() / 2.0;

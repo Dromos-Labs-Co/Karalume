@@ -14,6 +14,7 @@ use crate::karaoke;
 use crate::lyrics::{self, LyricLine, Lyrics};
 use crate::media::{Command, MediaWatcher, NowPlaying, Track};
 use crate::meta::{self, Meta};
+use crate::stage::{self, Scene};
 use crate::theme::{self, AlbumColors, FontMood, KStyle, Lava, Look, ThemeId};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +42,10 @@ struct Settings {
     widget_size: [f32; 2],
     /// The first-run guide has been seen (or skipped).
     guide_done: bool,
+    /// Scene of the fullscreen turntable.
+    scene: Scene,
+    /// Install downloaded updates when Karalume closes.
+    auto_update: bool,
 }
 
 impl Default for Settings {
@@ -58,6 +63,8 @@ impl Default for Settings {
             player_size: [400.0, 640.0],
             widget_size: [680.0, 190.0],
             guide_done: false,
+            scene: Scene::Cafe,
+            auto_update: true,
         }
     }
 }
@@ -102,6 +109,8 @@ struct Cover {
     id: u64,
     tex: TextureHandle,
     colors: AlbumColors,
+    /// A 12×12 copy for the pixel-art record label.
+    mini: Arc<stage::Mini>,
 }
 
 /// Lyrics plus a pronunciation subtitle per line (None for Latin-script lines).
@@ -129,12 +138,22 @@ pub struct LyricApp {
     lava: Lava,
     show_panel: bool,
     demo: Option<NowPlaying>,
+    /// When the demo track reached its end (the demo then plays a "next" track).
+    demo_ended: Option<Instant>,
     toast: Option<(String, Instant)>,
     /// Clicks pass through the window while a game has the mouse.
     passthrough: bool,
     /// Last time another app had the mouse captured.
     captured_at: Option<Instant>,
     guide: Option<crate::guide::Guide>,
+    /// Fullscreen turntable stage.
+    stage: bool,
+    deck: stage::Deck,
+    stage_moved: Instant,
+    /// Smoothed index of the current line in the guided karaoke view.
+    kara_pos: f32,
+    scene_art: stage::SceneArt,
+    updater: crate::update::Updater,
 }
 
 const OPACITY_STEPS: [f32; 4] = [0.0, 0.3, 0.55, 0.8];
@@ -150,6 +169,8 @@ impl LyricApp {
             .unwrap_or_default();
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut open_panel = false;
+        let mut open_stage = false;
+        let mut windowed: Option<egui::Vec2> = None;
         let mut open_guide = !settings.guide_done;
         let mut guide_step = 0;
         let mut demo = None;
@@ -159,6 +180,17 @@ impl LyricApp {
                 "--widget" => settings.mode = Mode::Widget,
                 "--player" => settings.mode = Mode::Player,
                 "--panel" => open_panel = true,
+                // --windowed [WxH]: the stage in a window (1280x720 unless given).
+                "--windowed" => {
+                    let (w, h) = value.split_once('x').unwrap_or(("1280", "720"));
+                    windowed = Some(vec2(w.parse().unwrap_or(1280.0), h.parse().unwrap_or(720.0)));
+                }
+                "--stage" => {
+                    open_stage = true;
+                    if let Some(sc) = Scene::ALL.iter().find(|s| s.name(false).to_lowercase() == value) {
+                        settings.scene = *sc;
+                    }
+                }
                 "--guide" => {
                     open_guide = true;
                     guide_step = value.parse::<usize>().map_or(0, |n| n.saturating_sub(1));
@@ -208,6 +240,14 @@ impl LyricApp {
             Mode::Widget => settings.widget_size,
         };
         cc.egui_ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.into()));
+        let open_stage = open_stage && !open_guide;
+        if open_stage {
+            if let Some(size) = windowed {
+                cc.egui_ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            } else {
+                cc.egui_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+            }
+        }
 
         Self {
             media: MediaWatcher::spawn(cc.egui_ctx.clone()),
@@ -230,10 +270,17 @@ impl LyricApp {
             lava: Lava::default(),
             show_panel: open_panel,
             demo,
+            demo_ended: None,
             toast: None,
             passthrough: false,
             captured_at: None,
             guide: open_guide.then(|| crate::guide::Guide::at(guide_step)),
+            stage: open_stage,
+            deck: stage::Deck::default(),
+            stage_moved: Instant::now(),
+            kara_pos: f32::NAN,
+            scene_art: stage::SceneArt::default(),
+            updater: crate::update::Updater::start(cc.egui_ctx.clone()),
         }
     }
 
@@ -384,6 +431,12 @@ impl LyricApp {
 
     /// Draws lyrics or a status message into `area`. Returns true while animating.
     fn lyrics_area(&mut self, ui: &Ui, area: Rect, style: &LyricsStyle) -> bool {
+        let look = self.look;
+        self.lyrics_area_in(ui, area, style, &look)
+    }
+
+    /// Lyrics in `area`, colored with `look` (the stage scenes have their own).
+    fn lyrics_area_in(&mut self, ui: &Ui, area: Rect, style: &LyricsStyle, look: &Look) -> bool {
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         let (big, small): (String, String) = match &self.lyrics {
             LyricsState::NoTrack => (
@@ -406,7 +459,7 @@ impl LyricApp {
                 }
                 let pos = self.position_ms();
                 let view = View { lines: &lines, roman: &roman, pos_ms: pos, plain_progress: None, key: &self.track_key };
-                return draw_lyrics(ui, area, &view, style, &self.look, &mut self.scroll, dt);
+                return draw_lyrics(ui, area, &view, style, look, &mut self.scroll, dt);
             }
             LyricsState::Ready(Lyrics::Plain(lines)) => {
                 let dur = self.now.as_ref().map(|n| n.track.duration_ms).unwrap_or(0);
@@ -414,11 +467,10 @@ impl LyricApp {
                 let lines: Vec<LyricLine> = lines.iter().map(|t| LyricLine { time_ms: 0, text: t.clone() }).collect();
                 let roman = if self.settings.romanize { self.roman.clone() } else { Vec::new() };
                 let view = View { lines: &lines, roman: &roman, pos_ms: 0.0, plain_progress: Some(progress), key: &self.track_key };
-                return draw_lyrics(ui, area, &view, style, &self.look, &mut self.scroll, dt);
+                return draw_lyrics(ui, area, &view, style, look, &mut self.scroll, dt);
             }
         };
         let painter = ui.painter();
-        let look = &self.look;
         let pulse = if matches!(self.lyrics, LyricsState::Loading) {
             0.55 + 0.45 * (ui.input(|i| i.time) as f32 * 3.0).sin().abs()
         } else {
@@ -510,6 +562,10 @@ impl LyricApp {
         if text_button(ui, Rect::from_min_size(pos2(bx + 3.0, by + 3.0), vec2(bs - 6.0, bs - 6.0)), "guide", "?", "Quick guide (F1)", ink, 1.0).clicked() {
             self.open_guide(&ctx);
         }
+        bx -= bs + 2.0;
+        if header_btn(ui, bx, "stage", "Fullscreen turntable (F11)", Icon::Record) {
+            self.set_stage(&ctx, true);
+        }
 
         let source = self.now.as_ref().map(|n| n.track.source.to_uppercase()).unwrap_or_default();
         let mut caption = if source.is_empty() { "KARALUME".to_string() } else { format!("NOW PLAYING  ·  {source}") };
@@ -563,6 +619,7 @@ impl LyricApp {
                 halo: true,
                 karaoke: self.settings.karaoke,
                 mood,
+                rest: None,
             };
             self.lyrics_area(ui, area, &style)
         };
@@ -743,14 +800,22 @@ impl LyricApp {
         }
         y += 14.0;
 
-        // Pronunciation subtitles
-        y += label(y, "PRONUNCIATION (JAPANESE, KOREAN, CHINESE…)");
+        // Pronunciation subtitles and, for installed copies, updates, side by side.
+        let updates = crate::update::installed();
+        let half = if updates { (area.width() - 16.0) / 2.0 } else { area.width() };
+        let left = Rect::from_min_max(area.min, pos2(area.left() + half, area.bottom()));
+        let right = Rect::from_min_max(pos2(area.right() - half, area.top()), area.max);
+        y += label(y, if updates { "PRONUNCIATION" } else { "PRONUNCIATION (JAPANESE, KOREAN, CHINESE…)" });
+        if updates {
+            let g = Text::new(10.5, draw::semibold()).spacing(1.4).layout(&painter, "UPDATES".to_string());
+            draw::paint(&painter, pos2(right.left(), y - g.size().y - 8.0), &g, look.ink(0.55));
+        }
         let on = self.settings.romanize;
         let mut picked_r = None;
         chips(
             ui,
             &painter,
-            area,
+            left,
             y,
             &look,
             [("Show", true), ("Hide", false)].iter().map(|(l, v)| (l.to_string(), FontMood::Clean, on == *v)),
@@ -760,6 +825,63 @@ impl LyricApp {
         );
         if let Some(r) = picked_r {
             self.settings.romanize = r;
+        }
+        if updates {
+            let auto = self.settings.auto_update;
+            let mut picked_u = None;
+            chips(
+                ui,
+                &painter,
+                right,
+                y,
+                &look,
+                [("Auto", true), ("Ask", false)].iter().map(|(l, v)| (l.to_string(), FontMood::Clean, auto == *v)),
+                |i| picked_u = Some(i == 0),
+                ink,
+                "updates",
+            );
+            if let Some(u) = picked_u {
+                self.settings.auto_update = u;
+            }
+        }
+    }
+
+    /// "Karalume X is ready · Update now" (or "… is out · Get it" for portable copies).
+    fn update_pill(&mut self, ui: &mut Ui, rect: Rect) {
+        let Some(found) = self.updater.found.clone() else { return };
+        let es = crate::guide::system_is_spanish();
+        let (text, action) = match &found {
+            crate::update::Update::Ready { version, .. } => (
+                if es { format!("Karalume {version} está lista") } else { format!("Karalume {version} is ready") },
+                if es { "Actualizar ahora" } else { "Update now" },
+            ),
+            crate::update::Update::Available { version, .. } => (
+                if es { format!("Salió Karalume {version}") } else { format!("Karalume {version} is out") },
+                if es { "Descargar" } else { "Get it" },
+            ),
+        };
+        let painter = ui.painter().clone();
+        let look = self.look;
+        let tg = Text::new(12.5, draw::semibold()).layout(&painter, text);
+        let ag = Text::new(12.5, draw::bold()).layout(&painter, action.to_string());
+        let h = 30.0;
+        let w = tg.size().x + ag.size().x + 44.0;
+        let r = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 128.0), vec2(w, h));
+        let resp = ui.interact(r, Id::unique("update-pill"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let hv = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+        painter.rect_filled(r, h / 2.0, draw::rgb(draw::mix(look.bg_bottom, look.accent, 0.18 + 0.12 * hv), 0.97));
+        painter.rect_stroke(r, h / 2.0, Stroke::new(1.0, draw::rgb(look.accent, 0.6)), StrokeKind::Inside);
+        draw::paint(&painter, pos2(r.left() + 14.0, r.center().y - tg.size().y / 2.0), &tg, look.ink(0.85));
+        draw::paint(&painter, pos2(r.right() - 14.0 - ag.size().x, r.center().y - ag.size().y / 2.0), &ag, draw::rgb(look.accent, 1.0));
+        if resp.clicked() {
+            match found {
+                crate::update::Update::Ready { .. } => {
+                    if self.updater.install(true) {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                crate::update::Update::Available { page, .. } => ui.ctx().open_url(egui::OpenUrl::new_tab(page)),
+            }
         }
     }
 
@@ -800,6 +922,7 @@ impl LyricApp {
             halo: false,
             karaoke: self.settings.karaoke,
             mood: self.mood(),
+            rest: None,
         };
         let mut animating = self.lyrics_area(ui, area, &style);
 
@@ -906,6 +1029,413 @@ impl LyricApp {
     }
 }
 
+// ---------------------------------------------------------------- fullscreen stage
+
+impl LyricApp {
+    fn set_stage(&mut self, ctx: &egui::Context, on: bool) {
+        if on == self.stage {
+            return;
+        }
+        self.stage = on;
+        self.show_panel = false;
+        self.stage_moved = Instant::now();
+        self.kara_pos = f32::NAN;
+        if on {
+            // Start with the arm parked so it swings over and drops the needle.
+            self.deck.track_changed(self.now.is_some(), false);
+        } else {
+            self.scene_art = stage::SceneArt::default(); // free the painting
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
+    }
+
+    fn song_progress(&self) -> f32 {
+        match &self.now {
+            Some(n) if n.track.duration_ms > 0 => (self.clock.now() / n.track.duration_ms as f64).clamp(0.0, 1.0) as f32,
+            _ => 0.0,
+        }
+    }
+
+    fn ui_stage(&mut self, ui: &mut Ui, rect: Rect) {
+        let ctx = ui.ctx().clone();
+        let t = ctx.input(|i| i.time) as f32;
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        let scene = self.settings.scene;
+        let look = scene.look();
+        let es = crate::guide::system_is_spanish();
+
+        let input = stage::DeckInput { has_track: self.now.is_some(), playing: self.clock.playing, progress: self.song_progress() };
+        let label = self.cover.as_ref().map(|c| stage::Label { tex: c.tex.clone(), mini: c.mini.clone() });
+        self.deck.update(dt, &input, label.as_ref());
+
+        if ui.interact(rect, Id::unique("stage-bg"), Sense::click()).double_clicked() {
+            self.set_stage(&ctx, false);
+            return;
+        }
+        let (title, artist) = match &self.now {
+            Some(n) => (n.track.title.clone(), n.track.artist.clone()),
+            None => (if es { "Nada sonando" } else { "Nothing playing" }.to_string(), if es { "Pon música en cualquier app" } else { "Play music in any app" }.to_string()),
+        };
+
+        if scene == Scene::Night {
+            self.ui_stage_night(ui, rect, &look, label.as_ref(), t, &title, &artist);
+        } else {
+            let wide = stage::wants_wide(rect);
+            match self.scene_art.get(&ctx, scene, wide) {
+                Some(tex) => self.ui_stage_art(ui, rect, scene, wide, &tex, &look, label.as_ref(), t, &title, &artist, es),
+                // The painting decodes in a moment; until then, its colors.
+                None => stage::vgrad(ui.painter(), rect, draw::rgb(look.bg_top, 1.0), draw::rgb(look.bg_bottom, 1.0)),
+            }
+        }
+        self.stage_chrome(ui, rect, &look, es);
+        self.draw_toast(ui, rect);
+    }
+
+    /// Night: a dark sky with falling stars, a faint turntable and soft
+    /// white-and-yellow lyrics. Kept dim for dark rooms.
+    #[allow(clippy::too_many_arguments)]
+    fn ui_stage_night(&mut self, ui: &mut Ui, rect: Rect, look: &Look, label: Option<&stage::Label>, t: f32, title: &str, artist: &str) {
+        let painter = ui.painter().clone();
+        stage::night_sky(&painter, rect, t);
+        let h = rect.height();
+        let w = rect.width();
+        let portrait = w < h * 1.2;
+
+        // The deck sits low in a corner, small and quiet.
+        let deck_r = if portrait {
+            Rect::from_min_max(rect.lerp_inside(vec2(0.2, 0.74)), rect.lerp_inside(vec2(0.8, 0.97)))
+        } else {
+            Rect::from_min_max(rect.lerp_inside(vec2(0.03, 0.66)), rect.lerp_inside(vec2(0.25, 0.96)))
+        };
+        let sy = 0.45;
+        let (c, s) = stage::deck_on(deck_r, sy);
+        stage::draw_deck(&painter, c, s, sy, &self.deck, &Scene::Night.deck_style(), label, t, None);
+
+        let col = if portrait {
+            Rect::from_min_max(rect.lerp_inside(vec2(0.08, 0.1)), rect.lerp_inside(vec2(0.92, 0.7)))
+        } else {
+            Rect::from_min_max(rect.lerp_inside(vec2(0.28, 0.12)), rect.lerp_inside(vec2(0.86, 0.86)))
+        };
+        let head = Text::new(h * 0.018, draw::semibold()).spacing(1.5).truncate(col.width()).center().layout(&painter, format!("{title}  ·  {artist}"));
+        draw::paint(&painter, pos2(col.center().x, col.top()), &head, draw::rgb(look.accent, 0.45));
+        let area = Rect::from_min_max(pos2(col.left(), col.top() + h * 0.06), col.right_bottom());
+        let mood = self.mood();
+        // The current line in soft white, the rest in a dim yellow.
+        let style = LyricsStyle {
+            font_size: h * 0.036 * self.settings.font_scale,
+            gap: h * 0.018,
+            center: true,
+            anchor: 0.42,
+            shadow: false,
+            halo: false,
+            karaoke: self.settings.karaoke,
+            mood,
+            rest: Some(look.accent),
+        };
+        self.lyrics_area_in(ui, area, &style, look);
+        let bar = Rect::from_min_max(pos2(col.left() + col.width() * 0.2, rect.bottom() - h * 0.06), pos2(col.right() - col.width() * 0.2, rect.bottom() - h * 0.035));
+        self.stage_progress(&painter, bar, look);
+    }
+
+    /// A scene over its painting: the deck and lyrics are placed where the
+    /// picture has room for them (the table, the cloth, the stage).
+    #[allow(clippy::too_many_arguments)]
+    fn ui_stage_art(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        scene: Scene,
+        wide: bool,
+        tex: &TextureHandle,
+        look: &Look,
+        label: Option<&stage::Label>,
+        t: f32,
+        title: &str,
+        artist: &str,
+        es: bool,
+    ) {
+        let Some(art) = stage::art(scene, wide) else { return };
+        let painter = ui.painter().clone();
+        let fit = stage::Fit::cover(rect, tex.resolution_vec2());
+        fit.draw(&painter, tex.id());
+        let grid = fit.grid(art.pixels);
+        stage::draw_fx(&painter, &fit, &art.fx, t, grid);
+
+        // Screens shaped unlike the painting crop it; keep things on screen.
+        let safe = rect.shrink2(vec2(rect.width() * 0.02, rect.height() * 0.03));
+        let (c, s) = stage::deck_on(stage::trim_inside(fit.rect(art.deck), safe), art.deck_sy);
+        if scene == Scene::Karaoke {
+            // The spotlight's spill on the table.
+            stage::glow(&painter, c + vec2(0.2 * s, 0.0), vec2(s * 1.9, s * 0.9), draw::rgb([1.0, 0.85, 0.6], 0.08));
+        }
+        stage::draw_deck(&painter, c, s, art.deck_sy, &self.deck, &scene.deck_style(), label, t, grid);
+
+        let mut col = stage::keep_inside(fit.rect(art.text), safe);
+        let h = rect.height();
+        // On cropped screens the lyrics stop above the deck instead of running into it.
+        let deck_top = c.y - (1.3 * art.deck_sy + 0.35 * (1.0 - art.deck_sy * art.deck_sy).sqrt()) * s;
+        if col.right() > c.x - 1.3 * s && col.left() < c.x + 1.75 * s {
+            col.max.y = col.max.y.min(deck_top - h * 0.02).max(col.min.y + h * 0.2);
+        }
+        let mood = if art.pixels > 0.0 { FontMood::Pixel } else { self.mood() };
+        let fs = self.settings.font_scale;
+        match scene {
+            Scene::Cafe => {
+                let mut y = col.top();
+                let cap = Text::new(h * 0.015, draw::semibold()).spacing(2.5).layout(&painter, if es { "SONANDO AHORA" } else { "NOW PLAYING" });
+                draw::paint(&painter, pos2(col.left(), y), &cap, draw::rgb(look.accent, 0.9));
+                y += cap.size().y + h * 0.014;
+                let tg = Text::new(h * 0.042 * mood.scale(), mood.family()).spacing(mood.spacing() * 0.5).truncate(col.width()).layout(&painter, mood.transform(title));
+                draw::paint(&painter, pos2(col.left(), y), &tg, look.ink(0.95));
+                y += tg.size().y + h * 0.006;
+                let ag = Text::new(h * 0.022, draw::semibold()).truncate(col.width()).layout(&painter, artist.to_string());
+                draw::paint(&painter, pos2(col.left(), y), &ag, look.ink(0.6));
+                y += ag.size().y + h * 0.04;
+                let area = Rect::from_min_max(pos2(col.left(), y), pos2(col.right(), col.bottom() - h * 0.07));
+                let style = LyricsStyle { font_size: h * 0.034 * fs, gap: h * 0.018, center: false, anchor: 0.28, shadow: false, halo: false, karaoke: self.settings.karaoke, mood, rest: None };
+                self.lyrics_area_in(ui, area, &style, look);
+                self.stage_progress(&painter, Rect::from_min_max(pos2(col.left(), col.bottom() - h * 0.03), col.right_bottom()), look);
+            }
+            Scene::Karaoke => {
+                // Quiet title in gold small caps; the lyrics take the spotlight.
+                let head = Text::new(h * 0.016, draw::semibold()).spacing(3.0).truncate(col.width() * 0.9).center().layout(&painter, format!("{}  ·  {}", title.to_uppercase(), artist.to_uppercase()));
+                draw::shadow(&painter, pos2(col.center().x, col.top()), &head, 0.8, look.shadow_color());
+                draw::paint(&painter, pos2(col.center().x, col.top()), &head, look.ink(0.85));
+                let area = Rect::from_min_max(pos2(col.left(), col.top() + h * 0.07), pos2(col.right(), col.bottom() - h * 0.08));
+                self.karaoke_guided(ui, area, look, 1.0);
+                let bar = Rect::from_min_max(pos2(col.left() + col.width() * 0.18, col.bottom() - h * 0.03), pos2(col.right() - col.width() * 0.18, col.bottom()));
+                self.stage_progress(&painter, bar, look);
+            }
+            Scene::Home => {
+                // A soft shade on the firelit wall so the lyrics read clearly.
+                stage::glow(&painter, col.center(), col.size() * vec2(0.62, 0.6), draw::rgb([0.1, 0.05, 0.04], 0.5));
+                let head = Text::new(h * 0.022 * mood.scale(), mood.family()).truncate(col.width()).center().layout(&painter, format!("{title}  ·  {artist}"));
+                draw::shadow(&painter, pos2(col.center().x, col.top()), &head, 1.0, look.shadow_color());
+                draw::paint(&painter, pos2(col.center().x, col.top()), &head, look.ink(0.75));
+                let area = Rect::from_min_max(pos2(col.left(), col.top() + h * 0.06), col.right_bottom());
+                let style = LyricsStyle { font_size: h * 0.036 * fs, gap: h * 0.016, center: true, anchor: 0.42, shadow: true, halo: false, karaoke: self.settings.karaoke, mood, rest: None };
+                self.lyrics_area_in(ui, area, &style, look);
+            }
+            Scene::Night => {}
+        }
+    }
+
+    /// Thin song progress bar with times on both ends.
+    fn stage_progress(&self, painter: &Painter, r: Rect, look: &Look) {
+        let (pos, dur) = match &self.now {
+            Some(n) => (self.clock.now(), n.track.duration_ms as f64),
+            None => (0.0, 0.0),
+        };
+        let tl = Text::new(r.height() * 0.5, draw::semibold()).layout(painter, fmt_time(pos));
+        let tr = Text::new(r.height() * 0.5, draw::semibold()).layout(painter, fmt_time(dur));
+        let cy = r.center().y;
+        draw::paint(painter, pos2(r.left(), cy - tl.size().y / 2.0), &tl, look.ink(0.5));
+        draw::paint(painter, pos2(r.right() - tr.size().x, cy - tr.size().y / 2.0), &tr, look.ink(0.5));
+        let bar = Rect::from_min_max(pos2(r.left() + tl.size().x + 14.0, cy - 1.5), pos2(r.right() - tr.size().x - 14.0, cy + 1.5));
+        painter.rect_filled(bar, 2.0, look.ink(0.14));
+        let fx = bar.left() + bar.width() * self.song_progress();
+        painter.rect_filled(Rect::from_min_max(bar.min, pos2(fx, bar.bottom())), 2.0, draw::rgb(look.accent, 0.95));
+        painter.circle_filled(pos2(fx, cy), 4.5, draw::rgb(look.accent, 1.0));
+    }
+
+    /// Karaoke-machine lyrics: one big line at a time with a bouncing ball,
+    /// a fill bar, a 3-2-1 count-in before each verse and the next line shown.
+    fn karaoke_guided(&mut self, ui: &Ui, area: Rect, look: &Look, scale: f32) {
+        let mood = self.mood();
+        let fs = self.settings.font_scale * scale;
+        let h = area.height();
+        let LyricsState::Ready(Lyrics::Synced(src)) = &self.lyrics else {
+            let style = LyricsStyle { font_size: h * 0.075 * fs, gap: h * 0.03, center: true, anchor: 0.45, shadow: true, halo: true, karaoke: self.settings.karaoke, mood, rest: None };
+            self.lyrics_area_in(ui, area, &style, look);
+            return;
+        };
+        let lines = src.clone();
+        let roman = if self.settings.romanize { self.roman.clone() } else { Vec::new() };
+        let pos = self.position_ms();
+        let es = crate::guide::system_is_spanish();
+        let time = ui.input(|i| i.time) as f32;
+        let dt = ui.input(|i| i.stable_dt).min(0.1);
+        let painter = ui.painter().with_clip_rect(area.expand(60.0));
+        let cx = area.center().x;
+
+        let idx = lines.iter().rposition(|l| l.time_ms as f64 <= pos);
+        let k = idx.map_or(-1.0, |i| i as f32);
+        if self.kara_pos.is_nan() || (k - self.kara_pos).abs() > 3.0 {
+            self.kara_pos = k;
+        }
+        self.kara_pos += (k - self.kara_pos) * (1.0 - (-dt * 9.0).exp());
+        // New lines rise into place from where "next" was.
+        let step = h * 0.24;
+        let shift = (k - self.kara_pos) * step;
+        let mid = area.top() + h * 0.42 + shift;
+        let after = |from: usize| lines.iter().enumerate().skip(from).filter(|(_, l)| !l.text.trim().is_empty()).map(|(i, _)| i);
+
+        // Previous line, faded, above.
+        if let Some(i) = idx
+            && let Some(p) = lines[..i].iter().rposition(|l| !l.text.trim().is_empty()).filter(|_| !lines[i].text.trim().is_empty())
+        {
+            let g = Text::new(h * 0.042 * fs * mood.scale(), mood.family()).wrap(area.width()).center().layout(&painter, mood.transform(&lines[p].text));
+            draw::shadow(&painter, pos2(cx, mid - h * 0.27), &g, 0.2, look.shadow_color());
+            draw::paint(&painter, pos2(cx, mid - h * 0.27), &g, look.ink(0.22));
+        }
+
+        let cur_break = idx.is_none_or(|i| lines[i].text.trim().is_empty());
+        let mut next_from = idx.map_or(0, |i| i + 1);
+        if cur_break {
+            let next = after(next_from).next();
+            let remaining = next.map(|n| lines[n].time_ms as f64 - pos).unwrap_or(f64::MAX);
+            if remaining <= 3200.0 {
+                let n = (remaining / 1000.0).ceil().clamp(1.0, 3.0) as i32;
+                let frac = (remaining / 1000.0).fract() as f32;
+                let label = Text::new(h * scale * 0.026, draw::bold()).spacing(4.0).center().layout(&painter, if es { "PREPÁRATE" } else { "GET READY" });
+                draw::paint(&painter, pos2(cx, mid - h * 0.17), &label, draw::rgb(look.accent2, 0.9));
+                let g = Text::new(h * scale * 0.2 * (0.9 + 0.15 * frac), draw::bold()).center().layout(&painter, n.to_string());
+                let p = pos2(cx, mid - g.size().y / 2.0 + h * 0.02);
+                draw::glow(&painter, p, &g, draw::rgb(look.accent, 0.25));
+                draw::paint(&painter, p, &g, draw::rgb(look.accent, 0.95));
+            } else {
+                let pulse = 0.55 + 0.45 * (time * 2.2).sin().abs();
+                let g = Text::new(h * scale * 0.09, draw::bold()).center().layout(&painter, "♪   ♪   ♪");
+                draw::paint(&painter, pos2(cx, mid - g.size().y / 2.0), &g, look.ink(0.85 * pulse));
+                let label = Text::new(h * scale * 0.022, draw::bold()).spacing(4.0).center().layout(&painter, "INSTRUMENTAL");
+                draw::paint(&painter, pos2(cx, mid + g.size().y / 2.0 + h * 0.02), &label, draw::rgb(look.accent2, 0.8));
+            }
+        } else if let Some(i) = idx {
+            let text = mood.transform(&lines[i].text);
+            let base = h * 0.085 * fs * mood.scale();
+            let family = mood.family();
+            let wide = Text::new(base, family.clone()).spacing(mood.spacing()).layout(&painter, text.clone());
+            let size = if wide.size().x > area.width() { (base * area.width() / wide.size().x).max(base * 0.55) } else { base };
+            let g = Text::new(size, family.clone()).spacing(mood.spacing()).wrap(area.width()).center().layout(&painter, text.clone());
+            let top = mid - g.size().y / 2.0;
+            let start = lines[i].time_ms as f64;
+            let progress = match lines.get(i + 1).map(|l| l.time_ms as f64) {
+                Some(end) if end > start => ((pos - start) / (end - start).clamp(1.0, 6000.0)) as f32,
+                _ => 1.0,
+            }
+            .clamp(0.0, 1.0);
+            let kstyle = if self.settings.karaoke == KStyle::Off { KStyle::Sweep } else { self.settings.karaoke };
+            karaoke::draw(
+                kstyle,
+                &karaoke::Line {
+                    painter: &painter,
+                    pos: pos2(cx, top),
+                    galley: &g,
+                    text: &text,
+                    font: egui::FontId::new(size, family),
+                    spacing: mood.spacing(),
+                    wrap: area.width(),
+                    center: true,
+                    progress,
+                    alpha: 1.0,
+                    look,
+                    time,
+                    shadow: true,
+                    halo: true,
+                },
+            );
+            let gw = g.size().x;
+            let left = cx - gw / 2.0;
+            // Fill bar under the line.
+            let by = top + g.size().y + h * 0.025;
+            let bar = Rect::from_min_max(pos2(left, by), pos2(left + gw, by + (h * scale * 0.004).max(2.0)));
+            painter.rect_filled(bar, 4.0, look.ink(0.1));
+            painter.rect_filled(Rect::from_min_max(bar.min, pos2(left + gw * progress, bar.bottom())), 4.0, draw::rgb(look.accent, 0.95));
+            if let Some(Some(sub)) = roman.get(i) {
+                let sg = Text::new(h * scale * 0.032, draw::semibold()).wrap(area.width()).center().layout(&painter, sub.clone());
+                draw::shadow(&painter, pos2(cx, bar.bottom() + h * 0.02), &sg, 0.8, look.shadow_color());
+                draw::paint(&painter, pos2(cx, bar.bottom() + h * 0.02), &sg, look.ink(0.75));
+            }
+            next_from = i + 1;
+        }
+
+        // Up next
+        let mut ny = mid + h * 0.24;
+        for (n, j) in after(next_from).take(2).enumerate() {
+            if n == 0 {
+                let label = Text::new(h * scale * 0.019, draw::bold()).spacing(3.0).center().layout(&painter, if es { "SIGUE" } else { "NEXT" });
+                draw::paint(&painter, pos2(cx, ny), &label, draw::rgb(look.accent2, 0.85));
+                ny += label.size().y + h * 0.012;
+            }
+            let size = if n == 0 { h * 0.05 } else { h * 0.038 } * fs * mood.scale();
+            let g = Text::new(size, mood.family()).spacing(mood.spacing()).wrap(area.width()).center().layout(&painter, mood.transform(&lines[j].text));
+            draw::shadow(&painter, pos2(cx, ny), &g, 0.7, look.shadow_color());
+            draw::paint(&painter, pos2(cx, ny), &g, look.ink(if n == 0 { 0.62 } else { 0.3 }));
+            ny += g.size().y + h * 0.018;
+        }
+    }
+
+    /// Top bar (song, scenes, exit) and transport; fades out when the mouse rests.
+    fn stage_chrome(&mut self, ui: &mut Ui, rect: Rect, look: &Look, es: bool) {
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed()) {
+            self.stage_moved = Instant::now();
+        }
+        let idle = self.stage_moved.elapsed().as_secs_f32();
+        let a = (1.0 - (idle - 2.5) / 0.4).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            ctx.set_cursor_icon(CursorIcon::None);
+            return;
+        }
+        let painter = ui.painter().clone();
+        let ink = look.fg;
+        let shade = if look.is_light() { draw::rgb(look.bg_top, 0.92 * a) } else { draw::black(0.55 * a) };
+        stage::vgrad(&painter, Rect::from_min_size(rect.min, vec2(rect.width(), 84.0)), shade, Color32::TRANSPARENT);
+
+        draw::logo_mark(&painter, Rect::from_center_size(rect.left_top() + vec2(36.0, 34.0), vec2(22.0, 22.0)), look);
+        let cap = Text::new(11.0, draw::semibold()).spacing(1.6).layout(&painter, if es { "KARALUME  ·  TOCADISCOS" } else { "KARALUME  ·  TURNTABLE" });
+        draw::paint(&painter, rect.left_top() + vec2(54.0, 34.0 - cap.size().y / 2.0), &cap, look.ink(0.7 * a));
+
+        if a < 0.6 {
+            return; // Fading out: visible but not clickable.
+        }
+        let bs = 34.0;
+        let mut x = rect.right() - 24.0 - bs;
+        let y = 17.0 + rect.top();
+        if icon_button(ui, Rect::from_min_size(pos2(x, y), vec2(bs, bs)), "stage-exit", if es { "Salir de pantalla completa (Esc)" } else { "Exit fullscreen (Esc)" }, Icon::ToPlayer, ink, a).clicked() {
+            self.set_stage(&ctx, false);
+            return;
+        }
+        x -= 14.0;
+        for sc in Scene::ALL.iter().rev() {
+            let g = Text::new(13.5, draw::semibold()).layout(&painter, sc.name(es));
+            let pw = g.size().x + 28.0;
+            x -= pw;
+            let r = Rect::from_min_size(pos2(x, y), vec2(pw, bs));
+            let resp = ui.interact(r, Id::unique(("scene", sc.name(false))), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if es { "Escena (V)" } else { "Scene (V)" });
+            let hv = ctx.animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+            let on = self.settings.scene == *sc;
+            let (fill, text) = if on {
+                (draw::rgb(look.accent, 0.95 * a), draw::rgb(if look.is_light() { [1.0; 3] } else { look.bg_bottom }, a))
+            } else {
+                (draw::rgb(ink, (0.08 + 0.08 * hv) * a), draw::rgb(ink, 0.85 * a))
+            };
+            painter.rect_filled(r, bs / 2.0, fill);
+            draw::paint(&painter, r.center() - g.size() / 2.0, &g, text);
+            if resp.clicked() {
+                self.settings.scene = *sc;
+            }
+            x -= 8.0;
+        }
+
+        // Transport, in the top bar so it never covers the deck.
+        x -= 10.0;
+        let playing = self.clock.playing;
+        let cy = y + bs / 2.0;
+        for (id, tip, icon, cmd) in [
+            ("st-next", "Next", Icon::Next, Command::Next),
+            ("st-play", if es { "Reproducir / pausar (Espacio)" } else { "Play / pause (Space)" }, if playing { Icon::Pause } else { Icon::Play }, Command::TogglePlay),
+            ("st-prev", "Previous", Icon::Prev, Command::Previous),
+        ] {
+            x -= bs;
+            if icon_button(ui, Rect::from_center_size(pos2(x + bs / 2.0, cy), vec2(bs, bs)), id, tip, icon, ink, a).clicked() {
+                self.media.send(cmd);
+            }
+            x -= 2.0;
+        }
+    }
+}
+
 impl eframe::App for LyricApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
@@ -915,10 +1445,29 @@ impl eframe::App for LyricApp {
         eframe::set_value(storage, "settings", &self.settings);
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // A downloaded update installs quietly once Karalume has closed.
+        if self.settings.auto_update {
+            self.updater.install(false);
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_passthrough(ctx);
 
         // Players briefly drop their session between tracks; don't flicker.
+        // The demo moves on to a "next track" a moment after it ends, to show the record swap.
+        if let Some(d) = &self.demo
+            && d.track.duration_ms > 0
+            && d.position_now() >= d.track.duration_ms as f64
+        {
+            let ended = *self.demo_ended.get_or_insert_with(Instant::now);
+            if ended.elapsed() > Duration::from_millis(2500) {
+                let title = format!("{} ·", d.track.title);
+                self.demo = Some(NowPlaying::demo(&title, &d.track.artist, d.track.duration_ms, 0.0));
+                self.demo_ended = None;
+            }
+        }
         let snapshot = self.demo.clone().or_else(|| self.media.snapshot());
         match snapshot {
             Some(np) => {
@@ -931,6 +1480,8 @@ impl eframe::App for LyricApp {
         let key = self.now.as_ref().map(|n| n.track.key()).unwrap_or_default();
         if key != self.track_key {
             self.track_key = key.clone();
+            self.deck.track_changed(self.now.is_some(), self.stage);
+            self.kara_pos = f32::NAN;
             self.scroll = f32::NAN;
             self.genre = None;
             self.roman.clear();
@@ -980,6 +1531,7 @@ impl eframe::App for LyricApp {
             }
             if let Some(art) = art {
                 let colors = AlbumColors { palette: art.palette, accent: art.accent, accent2: art.accent2 };
+                let mini = Arc::new(stage::Mini::from_image(&art.image));
                 let tex = match self.cover.take() {
                     Some(mut c) => {
                         c.tex.set(art.image, TextureOptions::LINEAR);
@@ -987,7 +1539,7 @@ impl eframe::App for LyricApp {
                     }
                     None => ctx.load_texture("cover", art.image, TextureOptions::LINEAR),
                 };
-                self.cover = Some(Cover { id, tex, colors });
+                self.cover = Some(Cover { id, tex, colors, mini });
             }
         }
 
@@ -1012,6 +1564,22 @@ impl eframe::App for LyricApp {
         if self.guide.is_some() {
             return;
         }
+        if ctx.input(|i| i.key_pressed(Key::F11)) {
+            self.set_stage(ctx, !self.stage);
+        }
+        if self.stage {
+            let (esc, v, space) = ctx.input(|i| (i.key_pressed(Key::Escape), i.key_pressed(Key::V), i.key_pressed(Key::Space)));
+            if esc {
+                self.set_stage(ctx, false);
+            }
+            if v {
+                self.settings.scene = self.settings.scene.next();
+                self.show_toast(self.settings.scene.name(crate::guide::system_is_spanish()));
+            }
+            if space {
+                self.media.send(Command::TogglePlay);
+            }
+        }
         let keys = ctx.input(|i| {
             [Key::W, Key::P, Key::O, Key::OpenBracket, Key::CloseBracket, Key::Equals, Key::Minus, Key::K, Key::R, Key::T, Key::F, Key::Escape, Key::L]
                 .map(|k| i.key_pressed(k))
@@ -1020,7 +1588,7 @@ impl eframe::App for LyricApp {
         if roman {
             self.toggle_romanize();
         }
-        if w {
+        if w && !self.stage {
             let next = if self.settings.mode == Mode::Player { Mode::Widget } else { Mode::Player };
             self.set_mode(ctx, next);
         }
@@ -1062,6 +1630,25 @@ impl eframe::App for LyricApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let rect = ui.max_rect();
+        if let Some(found) = self.updater.poll() {
+            let es = crate::guide::system_is_spanish();
+            let msg = match found {
+                crate::update::Update::Ready { version, .. } if self.settings.auto_update => {
+                    if es { format!("Karalume {version} se instalará al cerrar") } else { format!("Karalume {version} installs when you close") }
+                }
+                crate::update::Update::Ready { version, .. } | crate::update::Update::Available { version, .. } => {
+                    if es { format!("Hay una versión nueva: {version}") } else { format!("New version available: {version}") }
+                }
+            };
+            self.show_toast(&msg);
+        }
+        if self.stage && self.guide.is_none() {
+            self.ui_stage(ui, rect);
+            // Night runs at 30 fps: nothing in it moves fast.
+            let ms = if self.settings.scene == Scene::Night { 33 } else { 16 };
+            ui.ctx().request_repaint_after(Duration::from_millis(ms));
+            return;
+        }
         if self.guide.is_some() {
             let lava = self.lava_texture(ui.ctx(), rect.size());
             let look = self.look;
@@ -1076,6 +1663,9 @@ impl eframe::App for LyricApp {
             Mode::Player => self.ui_player(ui, rect),
             Mode::Widget => self.ui_widget(ui, rect),
         };
+        if self.settings.mode == Mode::Player && !self.show_panel {
+            self.update_pill(ui, rect);
+        }
         let lava_visible = self.look.lava > 0.01
             && (self.settings.mode == Mode::Player || self.settings.widget_opacity > 0.0);
         let ctx = ui.ctx();
@@ -1099,6 +1689,8 @@ struct LyricsStyle {
     halo: bool,
     karaoke: KStyle,
     mood: FontMood,
+    /// Color for the lines around the current one (default: the text color).
+    rest: Option<[f32; 3]>,
 }
 
 struct View<'a> {
@@ -1240,7 +1832,7 @@ fn draw_lyrics(ui: &Ui, area: Rect, v: &View, style: &LyricsStyle, look: &Look, 
             if style.shadow {
                 draw::shadow(&painter, pos, g, alpha, look.shadow_color());
             }
-            draw::paint(&painter, pos, g, look.ink(alpha));
+            draw::paint(&painter, pos, g, draw::rgb(style.rest.unwrap_or(look.fg), alpha));
         }
 
         if let Some(sub) = &subs[i] {

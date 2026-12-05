@@ -93,12 +93,17 @@ above as far as the program is concerned.```
 | Font | Files | Copyright | License |
 |---|---|---|---|
 | Bricolage Grotesque | `assets/fonts/Bricolage-ExtraBold.ttf` | Copyright 2022 The Bricolage Grotesque Project Authors (https://github.com/ateliertriay/bricolage) | SIL Open Font License 1.1, full text in `assets/fonts/OFL-BricolageGrotesque.txt` |
+| Pixelify Sans | `assets/fonts/PixelifySans.ttf` | Copyright 2021 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans) | SIL Open Font License 1.1, full text in `assets/fonts/OFL-PixelifySans.txt` |
 | DM Sans | `assets/fonts/DMSans-Regular.ttf`, `DMSans-SemiBold.ttf`, `DMSans-Bold.ttf` | Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts) | SIL Open Font License 1.1, full text in `assets/fonts/OFL-DMSans.txt` |
 | Ubuntu, Hack, Noto Emoji, Emoji Icon Font | built in by egui (`epaint_default_fonts`) | Their respective authors | Ubuntu Font Licence 1.0, MIT, SIL OFL 1.1 |
 
-The bundled files are fixed-weight versions of the variable fonts from Google Fonts, cut with `fontTools varLib.instancer`. Neither font has a Reserved Font Name.
+The DM Sans and Bricolage Grotesque files are fixed-weight versions of the variable fonts from Google Fonts, cut with `fontTools varLib.instancer`; Pixelify Sans is the variable font as published on Google Fonts. None of the fonts has a Reserved Font Name.
 
 Other fonts the app shows (Segoe UI, Georgia, Impact, Ink Free, Century Gothic, Yu Gothic, Malgun Gothic, Microsoft YaHei…) are **not** bundled. They are read from the user's own Windows installation.
+
+## Scene artwork
+
+The painted and pixel-art backgrounds of the fullscreen turntable scenes (`assets/scenes/*.jpg`, `assets/scenes/*.png`) were generated for Karalume with ElevenLabs image generation (GPT Image 2.6) under the publisher's ElevenLabs subscription, and are distributed as part of Karalume.
 
 ## Rust libraries
 

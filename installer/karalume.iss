@@ -4,10 +4,16 @@
 ; Updates: every version shares the same AppId, so running a newer setup
 ; installs over the existing copy in the same folder, keeps the user's
 ; choices (shortcuts, start with Windows) and closes Karalume if it's open.
+; Karalume downloads new setups itself (src/update.rs) and runs them with
+; /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS [/RELAUNCH=1].
 ; Settings and the lyrics cache live in %APPDATA%\Karalume and are kept.
 
 #ifndef AppVersion
   #error Pass the version: ISCC /DAppVersion=x.y.z karalume.iss
+#endif
+; Where karalume.exe was built (package.ps1 passes /DExeDir=...).
+#ifndef ExeDir
+  #define ExeDir "..\target\release"
 #endif
 
 [Setup]
@@ -74,7 +80,7 @@ Name: "startup"; Description: "{cm:StartWithWindows}"; GroupDescription: "{cm:St
 Type: files; Name: "{app}\portable.txt"
 
 [Files]
-Source: "..\target\release\karalume.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ExeDir}\karalume.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -87,12 +93,19 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\karalume.exe"; Description: "{cm:LaunchProgram,Karalume}"; Flags: nowait postinstall skipifsilent
+; Updates from inside the app run silently with /RELAUNCH=1: open Karalume again afterwards.
+Filename: "{app}\karalume.exe"; Flags: nowait; Check: ShouldRelaunch
 
 [UninstallRun]
 ; Close the installed Karalume before removing it (portable copies elsewhere keep running).
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-Process karalume -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{app}\karalume.exe' } | Stop-Process -Force"""; Flags: runhidden; RunOnceId: "CloseKaralume"
 
 [Code]
+function ShouldRelaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
 procedure InitializeWizard;
 begin
   WizardForm.WelcomeLabel2.Caption := CustomMessage('WelcomeExtra');
