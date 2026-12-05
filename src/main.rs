@@ -2,6 +2,7 @@
 
 mod app;
 mod art;
+mod capture;
 mod karaoke;
 mod meta;
 mod theme;

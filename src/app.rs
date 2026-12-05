@@ -127,6 +127,10 @@ pub struct LyricApp {
     show_panel: bool,
     demo: Option<NowPlaying>,
     toast: Option<(String, Instant)>,
+    /// Clicks pass through the window while a game has the mouse.
+    passthrough: bool,
+    /// Last time another app had the mouse captured.
+    captured_at: Option<Instant>,
 }
 
 const OPACITY_STEPS: [f32; 4] = [0.0, 0.3, 0.55, 0.8];
@@ -212,6 +216,8 @@ impl LyricApp {
             show_panel: open_panel,
             demo,
             toast: None,
+            passthrough: false,
+            captured_at: None,
         }
     }
 
@@ -851,6 +857,27 @@ impl LyricApp {
     }
 }
 
+impl LyricApp {
+    /// While a game hides or locks the mouse, let clicks go straight through
+    /// the window; it becomes clickable again once the game releases the
+    /// mouse (paused, menu open, alt-tab). A short grace period avoids
+    /// flickering when a game briefly shows the cursor.
+    fn update_passthrough(&mut self, ctx: &egui::Context) {
+        if crate::capture::mouse_captured() {
+            self.captured_at = Some(Instant::now());
+        }
+        let want = self.captured_at.is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+        if want != self.passthrough {
+            self.passthrough = want;
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(want));
+        }
+        if self.passthrough {
+            // Keep polling so the window wakes up quickly when the game lets go.
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+}
+
 impl eframe::App for LyricApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
@@ -861,6 +888,8 @@ impl eframe::App for LyricApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update_passthrough(ctx);
+
         // Players briefly drop their session between tracks; don't flicker.
         let snapshot = self.demo.clone().or_else(|| self.media.snapshot());
         match snapshot {
