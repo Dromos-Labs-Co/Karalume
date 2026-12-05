@@ -24,7 +24,7 @@ const ES: [Page; 5] = [
     },
     Page {
         title: "Reproductor o widget",
-        body: "Usa el reproductor completo o una franja de letras flotante y transparente sobre lo que estés haciendo. Arrastra para mover; la esquina inferior derecha cambia el tamaño.",
+        body: "Usa el reproductor completo o una franja flotante translúcida con letras, canción y hora. Arrastra para moverla y usa la esquina inferior derecha para ajustar su tamaño.",
         rows: &[
             (&["W"], "Cambiar reproductor ↔ widget (o doble clic)"),
             (&["P"], "Mantener siempre encima"),
@@ -71,7 +71,7 @@ const EN: [Page; 5] = [
     },
     Page {
         title: "Player or widget",
-        body: "Use the full player, or a transparent strip of lyrics that floats over whatever you're doing. Drag to move; the bottom-right corner resizes.",
+        body: "Use the full player or a translucent floating strip with lyrics, track details and the time. Drag to move it, or drag the bottom-right corner to resize.",
         rows: &[
             (&["W"], "Switch player ↔ widget (or double-click)"),
             (&["P"], "Keep always on top"),

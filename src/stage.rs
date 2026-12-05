@@ -1,14 +1,14 @@
 //! Fullscreen "stage": a turntable whose tonearm tracks the song like a real
-//! one, with a record-swap animation between tracks, in four scenes:
+//! one, with a record-swap animation between tracks, in five scenes:
 //!
 //! - Café:    clean and simple, a photographic oak turntable beside the lyrics.
 //! - Karaoke: an elegant lounge stage, a black-and-gold deck, guided
 //!   sing-along lyrics and a waveform of the song.
 //! - Home:    a cosy room at night in 8-bit pixel art (starry window,
 //!   crackling fire) with a pixel-art turntable on the table.
-//! - Night:   a dark starry sky with shooting stars and tonight's Moon in
-//!   its real phase, a clock and calendar, a quote for the music's mood and
-//!   dim yellow-and-white lyrics, for listening in the dark.
+//! - Night:   a forest beneath a starry sky and tonight's Moon in its real
+//!   phase, with a moonlit turntable, clock, calendar, and quote for the music.
+//! - Minimalist: a cream drafting sheet with red and black details.
 //!
 //! Turntable geometry is in "record units" (the record's radius is 1.0) and
 //! projected to the screen, optionally squashed vertically for a 3/4 view.
@@ -33,10 +33,11 @@ pub enum Scene {
     Karaoke,
     Home,
     Night,
+    Minimalist,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 4] = [Scene::Cafe, Scene::Karaoke, Scene::Home, Scene::Night];
+    pub const ALL: [Scene; 5] = [Scene::Cafe, Scene::Karaoke, Scene::Home, Scene::Night, Scene::Minimalist];
 
     pub fn name(self, es: bool) -> &'static str {
         match (self, es) {
@@ -47,6 +48,8 @@ impl Scene {
             (Scene::Home, false) => "Home",
             (Scene::Night, true) => "Noche",
             (Scene::Night, false) => "Night",
+            (Scene::Minimalist, true) => "Minimalista",
+            (Scene::Minimalist, false) => "Minimalist",
         }
     }
 
@@ -56,13 +59,15 @@ impl Scene {
     }
 
     /// Colors for the lyrics drawn over this scene.
-    pub fn look(self) -> Look {
+    pub fn look(self, minimalist_dark: bool) -> Look {
         let (top, bottom, fg, accent, accent2, light) = match self {
             Scene::Cafe => (0xF3ECE2, 0xE7DCCB, 0x3B2A20, 0xC8643B, 0x8C5A3C, 1.0),
             Scene::Karaoke => (0x0B0F1E, 0x141A2E, 0xFBF6EC, 0xE6C27A, 0xE8A9A0, 0.0),
             Scene::Home => (0x2B1D24, 0x1E141A, 0xFFF4E2, 0xFFC35C, 0xFF7A45, 0.0),
             // Low, warm light for dark rooms: soft white and a dim yellow.
             Scene::Night => (0x04060D, 0x0A0E1A, 0xEDE9DF, 0xCDB66E, 0x9C8C5E, 0.0),
+            Scene::Minimalist if minimalist_dark => (0x201E1D, 0x151414, 0xF2E8DB, 0xEF787B, 0xAD9990, 0.0),
+            Scene::Minimalist => (0xFAF6ED, 0xF0E8DB, 0x24211E, 0xA62227, 0x8C7770, 1.0),
         };
         Look {
             bg_top: hex(top),
@@ -88,6 +93,7 @@ impl Scene {
                 mat: hex(0x2A2420),
                 accent: hex(0xC8643B),
                 finish: Finish::Wood,
+                label_font: draw::bold(),
             },
             // Piano-black lacquer with gold.
             Scene::Karaoke => DeckStyle {
@@ -97,6 +103,7 @@ impl Scene {
                 mat: hex(0x0C0D12),
                 accent: hex(0xE6C27A),
                 finish: Finish::Lacquer,
+                label_font: draw::bold(),
             },
             // A cream retro console in big pixels, like the room around it.
             Scene::Home => DeckStyle {
@@ -106,6 +113,7 @@ impl Scene {
                 mat: hex(0x3A3036),
                 accent: hex(0xE0483C),
                 finish: Finish::Pixel,
+                label_font: draw::bold(),
             },
             // A dim silhouette caught by moonlight.
             Scene::Night => DeckStyle {
@@ -115,7 +123,9 @@ impl Scene {
                 mat: hex(0x090B11),
                 accent: hex(0xB8A363),
                 finish: Finish::Night,
+                label_font: draw::bold(),
             },
+            Scene::Minimalist => DeckStyle::draft(&self.look(false)),
         }
     }
 }
@@ -334,6 +344,18 @@ pub struct DeckStyle {
     pub mat: [f32; 3],
     pub accent: [f32; 3],
     pub finish: Finish,
+    pub label_font: eframe::egui::FontFamily,
+}
+
+impl DeckStyle {
+    pub fn draft(look: &Look) -> Self {
+        let (plinth, side, metal, mat) = if look.is_light() {
+            (0xF8F1E4, 0xD8CDBA, 0x302A26, 0x262221)
+        } else {
+            (0x2A2725, 0x191716, 0xA19688, 0x151413)
+        };
+        Self { plinth: hex(plinth), plinth_side: hex(side), metal: hex(metal), mat: hex(mat), accent: look.accent, finish: Finish::Draft, label_font: draw::bold() }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -346,6 +368,8 @@ pub enum Finish {
     Pixel,
     /// Dark, outlined by moonlight, nothing bright.
     Night,
+    /// A cream chassis with a fine drafting line around the edge.
+    Draft,
 }
 
 /// Where a deck fits inside `rect`: (platter center, pixels per record unit).
@@ -413,7 +437,18 @@ pub struct PixelGrid {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_deck(painter: &Painter, center: Pos2, scale: f32, sy: f32, deck: &Deck, st: &DeckStyle, label: Option<&Label>, time: f32, grid: Option<PixelGrid>) {
+pub fn draw_deck(
+    painter: &Painter,
+    center: Pos2,
+    scale: f32,
+    sy: f32,
+    deck: &Deck,
+    st: &DeckStyle,
+    label: Option<&Label>,
+    time: f32,
+    grid: Option<PixelGrid>,
+    plinth_texture: Option<TextureId>,
+) {
     let pr = Proj { c: center, s: scale, sy, up: (1.0 - sy * sy).max(0.0).sqrt() };
     if st.finish == Finish::Pixel {
         let grid = grid.unwrap_or(PixelGrid { cell: (scale * 0.045).max(3.0), origin: center });
@@ -435,7 +470,13 @@ pub fn draw_deck(painter: &Painter, center: Pos2, scale: f32, sy: f32, deck: &De
             painter.add(Shape::convex_polygon(shifted(&plinth, vec2(0.0, d)), draw::rgb(st.plinth_side, 1.0), Stroke::NONE));
         }
     }
-    painter.add(Shape::convex_polygon(plinth.clone(), draw::rgb(st.plinth, 1.0), Stroke::new(1.0, draw::rgb(draw::mix(st.plinth, [1.0; 3], 0.25), 0.8))));
+    if let Some(texture) = plinth_texture {
+        let chassis = Rect::from_min_max(pr.p(-1.3, -1.25), pr.p(1.75, 1.25));
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        painter.image(texture, chassis, uv, Color32::from_gray(204));
+    } else {
+        painter.add(Shape::convex_polygon(plinth.clone(), draw::rgb(st.plinth, 1.0), Stroke::new(1.0, draw::rgb(draw::mix(st.plinth, [1.0; 3], 0.25), 0.8))));
+    }
     match st.finish {
         Finish::Wood => {
             // Oak grain running along the plinth, and a soft sheen.
@@ -462,11 +503,16 @@ pub fn draw_deck(painter: &Painter, center: Pos2, scale: f32, sy: f32, deck: &De
             }
             painter.add(Shape::closed_line(plinth.clone(), Stroke::new((scale * 0.009).max(1.2), draw::rgb(st.metal, 0.85))));
         }
-        Finish::Night => {
+        Finish::Night if plinth_texture.is_none() => {
             // Only an edge of moonlight.
             painter.add(Shape::closed_line(plinth.clone(), Stroke::new((scale * 0.006).max(1.0), draw::rgb(hex(0x8E9AC4), 0.22))));
         }
-        Finish::Pixel => {}
+        Finish::Draft => {
+            painter.add(Shape::closed_line(plinth.clone(), Stroke::new(1.0, draw::rgb(st.metal, 0.55))));
+            let line = Stroke::new(0.9, draw::rgb(st.accent, 0.76));
+            painter.line_segment([pr.p(1.12, -1.10), pr.p(1.60, -1.10)], line);
+        }
+        Finish::Night | Finish::Pixel => {}
     }
 
     // Controls: power LED, start button, 33/45 speed, pitch slider.
@@ -485,7 +531,7 @@ pub fn draw_deck(painter: &Painter, center: Pos2, scale: f32, sy: f32, deck: &De
         let r = Rect::from_center_size(c, vec2(scale * 0.16, scale * 0.08 * sy.max(0.6)));
         painter.rect_filled(r, scale * 0.02, draw::rgb(if on { st.accent } else { draw::mix(st.plinth, [0.0; 3], 0.2) }, (if on && playing { 1.0 } else { 0.85 }) * dim));
         if scale * 0.06 >= 7.0 {
-            painter.text(c, Align2::CENTER_CENTER, *label, FontId::new(scale * 0.06, draw::bold()), draw::rgb(if on { [0.08; 3] } else { st.metal }, 0.9));
+            painter.text(c, Align2::CENTER_CENTER, *label, FontId::new(scale * 0.06, st.label_font.clone()), draw::rgb(if on { [0.08; 3] } else { st.metal }, 0.9));
         }
     }
     painter.add(Shape::line_segment([pr.p(1.58, 0.45), pr.p(1.58, 1.05)], Stroke::new(scale * 0.025, draw::black(0.35))));
@@ -928,6 +974,8 @@ pub const REAL_DECK: &[&[u8]] = &[
 
 /// The full Moon (made with ElevenLabs, Seedream); its phase is drawn over it.
 pub const MOON: &[&[u8]] = &[include_bytes!("../assets/scenes/moon.webp")];
+const NIGHT_CANOPY: &[&[u8]] = &[include_bytes!("../assets/scenes/night-canopy.webp")];
+const NIGHT_TURNTABLE: &[&[u8]] = &[include_bytes!("../assets/scenes/night-turntable.webp")];
 
 /// Where the photographic deck goes in `rect`: (top-left, screen px per photo px).
 pub fn real_deck_fit(rect: Rect) -> (Pos2, f32) {
@@ -1044,6 +1092,34 @@ pub fn vgrad(painter: &Painter, r: Rect, top: Color32, bottom: Color32) {
     painter.add(Shape::mesh(mesh));
 }
 
+/// A faint drafting grid and registration marks around the cream sheet.
+pub fn draft_paper(painter: &Painter, rect: Rect, look: &Look) {
+    vgrad(painter, rect, draw::rgb(look.bg_top, 1.0), draw::rgb(look.bg_bottom, 1.0));
+    let inset = (rect.height() * 0.048).min(rect.width() * 0.075);
+    let frame = rect.shrink(inset);
+    let step = (rect.height() * 0.032).max(rect.width() / 120.0).max(8.0);
+    for i in 1..(frame.width() / step) as u32 {
+        let x = frame.left() + i as f32 * step;
+        let a = if i % 5 == 0 { 0.090 } else { 0.038 };
+        painter.line_segment([pos2(x, frame.top()), pos2(x, frame.bottom())], Stroke::new(1.0, look.ink(a)));
+    }
+    for i in 1..(frame.height() / step) as u32 {
+        let y = frame.top() + i as f32 * step;
+        let a = if i % 5 == 0 { 0.090 } else { 0.038 };
+        painter.line_segment([pos2(frame.left(), y), pos2(frame.right(), y)], Stroke::new(1.0, look.ink(a)));
+    }
+    painter.rect_stroke(frame, 0.0, Stroke::new(1.0, look.ink(0.29)), eframe::egui::StrokeKind::Inside);
+    let mark = Stroke::new(1.2, draw::rgb(look.accent, 0.86));
+    let lengths = [1.0, -1.0];
+    for (x, sx) in [frame.left(), frame.right()].into_iter().zip(lengths) {
+        for (y, sy) in [frame.top(), frame.bottom()].into_iter().zip(lengths) {
+            let corner = pos2(x, y);
+            painter.line_segment([corner, corner + vec2(sx * step * 0.7, 0.0)], mark);
+            painter.line_segment([corner, corner + vec2(0.0, sy * step * 0.7)], mark);
+        }
+    }
+}
+
 /// A soft round light: `color` at the center fading to nothing at the edge.
 pub fn glow(painter: &Painter, c: Pos2, radius: Vec2, color: Color32) {
     let mut mesh = Mesh::default();
@@ -1080,6 +1156,26 @@ fn rnd(i: u32, salt: u32) -> f32 {
 
 // ---------------------------------------------------------------- night sky
 
+const SKY_TOP: u32 = 0x04070E;
+const SKY_BOTTOM: u32 = 0x0C1423;
+
+/// A brief foreground pass across the turntable, with a pulse as it flies.
+pub fn draw_firefly(painter: &Painter, center: Pos2, scale: f32, t: f32) {
+    let flight = (t - 6.0).rem_euclid(24.0) / 3.6;
+    if flight >= 1.0 {
+        return;
+    }
+
+    let drift = (flight * TAU * 1.25).sin() * 0.42
+        + (flight * TAU * 4.0).sin() * 0.06;
+    let position = center + vec2(-1.6 + 3.7 * flight, drift) * scale;
+    let pulse = 0.58 + 0.42 * (flight * TAU * 2.2).cos().powi(2);
+    let opacity = (PI * flight).sin() * pulse;
+    let radius = (scale * 0.023).clamp(1.1, 2.6);
+    glow(painter, position, Vec2::splat(radius * 5.0), draw::rgb(hex(0xBFDB70), opacity * 0.34));
+    painter.circle_filled(position, radius, draw::rgb(hex(0xE5F5A8), opacity * 0.92));
+}
+
 /// The night scene: a deep sky full of slowly twinkling stars, a faint
 /// band of the Milky Way and shooting stars falling across the whole screen.
 /// Everything stays dim so it's easy on the eyes in a dark room.
@@ -1087,18 +1183,16 @@ fn rnd(i: u32, salt: u32) -> f32 {
 /// `moon` (center, radius) is where it hangs: stars fade in its glare.
 pub fn night_sky(painter: &Painter, r: Rect, t: f32, moonlight: f32, moon: Option<(Pos2, f32)>) {
     let (w, h) = (r.width(), r.height());
-    vgrad(painter, r, draw::rgb(hex(0x03050B), 1.0), draw::rgb(hex(0x0A0F1D), 1.0));
+    vgrad(painter, r, draw::rgb(hex(SKY_TOP), 1.0), draw::rgb(hex(SKY_BOTTOM), 1.0));
     // A faint diagonal band of the Milky Way.
     for k in 0..7 {
         let u = k as f32 / 6.0;
-        let c = pos2(r.left() + w * (0.1 + 0.8 * u), r.top() + h * (0.15 + 0.35 * u));
-        glow(painter, c, vec2(w * 0.16, h * 0.13), draw::rgb(hex(0x6C7AA8), 0.035 * (1.0 - 0.7 * moonlight)));
+        let c = r.lerp_inside(vec2(0.65 - 0.23 * u, 0.08 + 0.87 * u));
+        glow(painter, c, vec2(w * 0.19, h * 0.2), draw::rgb(hex(0x557AAA), 0.08 * (1.0 - 0.55 * moonlight)));
     }
-    // Low glow on the horizon.
-    glow(painter, pos2(r.center().x, r.bottom() + h * 0.1), vec2(w * 0.7, h * 0.35), draw::rgb(hex(0x24304F), 0.35));
 
-    // Stars: about one per 4,000 px², never more than 420.
-    let n = ((w * h / 4000.0 * (1.0 - 0.45 * moonlight)) as u32).min(420);
+    // Most stars are tiny; only the brighter ones get a halo.
+    let n = ((w * h / 2500.0 * (1.0 - 0.45 * moonlight)) as u32).min(850);
     for i in 0..n {
         let p = pos2(r.left() + rnd(i, 201) * w, r.top() + rnd(i, 202) * h);
         let glare = moon.map_or(1.0, |(mc, mr)| (((p - mc).length() - mr) / (mr * (2.0 + 5.0 * moonlight))).clamp(0.0, 1.0));
@@ -1110,8 +1204,8 @@ pub fn night_sky(painter: &Painter, r: Rect, t: f32, moonlight: f32, moon: Optio
         let warm = rnd(i, 206) > 0.8;
         let col = if warm { [1.0, 0.92, 0.75] } else { [0.85, 0.9, 1.0] };
         let tw = tw * glare;
-        painter.circle_filled(p, 0.6 + size * 1.5, draw::rgb(col, (0.25 + 0.5 * size) * tw));
-        if size > 0.55 {
+        painter.circle_filled(p, 0.45 + size * 1.5, draw::rgb(col, (0.18 + 0.43 * size) * tw));
+        if size > 0.65 {
             glow(painter, p, vec2(6.0, 6.0) * (1.0 + size), draw::rgb(col, 0.1 * tw));
         }
     }
@@ -1140,17 +1234,17 @@ pub fn night_sky(painter: &Painter, r: Rect, t: f32, moonlight: f32, moon: Optio
             let a1 = (sgm + 1) as f32 / segs as f32;
             let p0 = head - dir * trail * a0;
             let p1 = head - dir * trail * a1;
-            painter.line_segment([p0, p1], Stroke::new(1.6 * (1.0 - a0), draw::rgb([1.0, 0.95, 0.82], 0.55 * fade * (1.0 - a0))));
+            painter.line_segment([p0, p1], Stroke::new(1.4 * (1.0 - a0), draw::rgb([1.0, 0.95, 0.82], 0.42 * fade * (1.0 - a0))));
         }
-        glow(painter, head, vec2(10.0, 10.0), draw::rgb([1.0, 0.92, 0.7], 0.25 * fade));
-        painter.circle_filled(head, 1.6, draw::rgb([1.0, 0.98, 0.9], 0.85 * fade));
+        glow(painter, head, vec2(8.0, 8.0), draw::rgb([1.0, 0.92, 0.7], 0.16 * fade));
+        painter.circle_filled(head, 1.45, draw::rgb([1.0, 0.98, 0.9], 0.7 * fade));
     }
 }
 
 /// The sky's base color at height `y` in `r` (as `night_sky` paints it).
 pub fn sky_color(r: Rect, y: f32) -> [f32; 3] {
     let k = ((y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0);
-    draw::mix(hex(0x03050B), hex(0x0A0F1D), k)
+    draw::mix(hex(SKY_TOP), hex(SKY_BOTTOM), k)
 }
 
 /// The Moon at `c` (radius `r`) in its phase for `age` (0 new, 0.5 full):
@@ -1164,10 +1258,10 @@ pub fn draw_moon(painter: &Painter, c: Pos2, r: f32, tex: Option<TextureId>, age
     // Seen through the air: a little dimmer and bluer than the photo.
     match tex {
         Some(t) => {
-            painter.image(t, Rect::from_center_size(c, vec2(r, r) * 2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_rgb(196, 200, 210));
+            painter.image(t, Rect::from_center_size(c, vec2(r, r) * 2.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_rgb(164, 171, 187));
         }
         None => {
-            painter.circle_filled(c, r, draw::rgb([0.7, 0.7, 0.68], 1.0));
+            painter.circle_filled(c, r, draw::rgb(hex(0x929AAF), 1.0));
         }
     }
     painter.circle_filled(c, r * 1.005, draw::rgb([0.32, 0.4, 0.6], 0.07));
@@ -1228,7 +1322,7 @@ pub fn draw_moon(painter: &Painter, c: Pos2, r: f32, tex: Option<TextureId>, age
     let lc = c + vec2(side * r * 0.45 * (1.0 - lit), 0.0);
     glow(painter, lc, vec2(r, r) * 1.35, draw::rgb([0.95, 0.93, 0.85], 0.03 + 0.07 * lit));
     glow(painter, lc, vec2(r, r) * 3.2, draw::rgb([0.7, 0.76, 0.92], 0.02 + 0.06 * lit));
-    glow(painter, lc, vec2(r, r) * 8.0, draw::rgb([0.45, 0.52, 0.75], 0.01 + 0.045 * lit));
+    glow(painter, lc, vec2(r, r) * 8.0, draw::rgb([0.45, 0.52, 0.75], 0.006 + 0.028 * lit));
 }
 
 /// One flame: three nested tongues from orange to pale yellow.
@@ -1304,16 +1398,16 @@ pub fn art(scene: Scene, wide: bool) -> Option<Art> {
         },
         (Scene::Karaoke, true) => Art {
             bytes: include_bytes!("../assets/scenes/karaoke-wide.jpg"),
-            deck: [0.0, 0.5, 0.29, 0.775],
-            deck_sy: 0.27,
+            deck: [0.057, 0.57, 0.219, 0.747],
+            deck_sy: 0.21,
             text: [0.33, 0.08, 0.84, 0.8],
             fx: Fx::Spot { light: [0.53, 0.0], floor_y: 0.86 },
             pixels: 0.0,
         },
         (Scene::Karaoke, false) => Art {
             bytes: include_bytes!("../assets/scenes/karaoke.jpg"),
-            deck: [0.03, 0.42, 0.3, 0.705],
-            deck_sy: 0.27,
+            deck: [0.094, 0.53, 0.239, 0.690],
+            deck_sy: 0.24,
             text: [0.33, 0.07, 0.84, 0.76],
             fx: Fx::Spot { light: [0.55, 0.0], floor_y: 0.82 },
             pixels: 0.0,
@@ -1334,7 +1428,7 @@ pub fn art(scene: Scene, wide: bool) -> Option<Art> {
             fx: Fx::Hearth { fire: [0.86, 0.64], fire_w: 0.15, candle: [0.826, 0.235], sky: [0.055, 0.1, 0.215, 0.6] },
             pixels: 216.0,
         },
-        (Scene::Night, _) => return None,
+        (Scene::Night | Scene::Minimalist, _) => return None,
     })
 }
 
@@ -1402,15 +1496,32 @@ pub struct SceneArt {
     pub real_deck: LazyArt,
     /// The night's Moon.
     pub moon: LazyArt,
+    /// The stationary overhead chassis behind the Night scene's animated deck.
+    pub night_turntable: LazyArt,
+    night_canopy: LazyArt,
 }
 
 impl Default for SceneArt {
     fn default() -> Self {
-        Self { loaded: None, pending: None, real_deck: LazyArt::new(REAL_DECK), moon: LazyArt::new(MOON) }
+        Self {
+            loaded: None,
+            pending: None,
+            real_deck: LazyArt::new(REAL_DECK),
+            moon: LazyArt::new(MOON),
+            night_turntable: LazyArt::new(NIGHT_TURNTABLE),
+            night_canopy: LazyArt::new(NIGHT_CANOPY),
+        }
     }
 }
 
 impl SceneArt {
+    pub fn draw_night_canopy(&mut self, painter: &Painter, rect: Rect) {
+        if let Some(textures) = self.night_canopy.get(painter.ctx()) {
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+            painter.image(textures[0].id(), rect, uv, Color32::from_gray(82));
+        }
+    }
+
     pub fn get(&mut self, ctx: &eframe::egui::Context, scene: Scene, wide: bool) -> Option<TextureHandle> {
         let key = (scene, wide);
         if let Some((k, tex)) = &self.loaded

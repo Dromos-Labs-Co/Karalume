@@ -166,23 +166,6 @@ pub fn moon_lit(age: f32) -> f32 {
     (1.0 - (age * std::f32::consts::TAU).cos()) / 2.0
 }
 
-pub fn moon_phase_name(age: f32, es: bool) -> &'static str {
-    const ES: [&str; 8] = ["Luna nueva", "Luna creciente", "Cuarto creciente", "Gibosa creciente", "Luna llena", "Gibosa menguante", "Cuarto menguante", "Luna menguante"];
-    const EN: [&str; 8] = ["New Moon", "Waxing Crescent", "First Quarter", "Waxing Gibbous", "Full Moon", "Waning Gibbous", "Last Quarter", "Waning Crescent"];
-    // The four main phases get a window of about ±1 day; the rest fill between.
-    let i = match age {
-        a if !(0.034..0.966).contains(&a) => 0,
-        a if a < 0.216 => 1,
-        a if a < 0.284 => 2,
-        a if a < 0.466 => 3,
-        a if a < 0.534 => 4,
-        a if a < 0.716 => 5,
-        a if a < 0.784 => 6,
-        _ => 7,
-    };
-    if es { ES[i] } else { EN[i] }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,9 +189,9 @@ mod tests {
         assert!((full - 0.5).abs() < 0.03, "{full}");
         let new = moon_age(&at(2024, 12, 1, 6));
         assert!(!(0.03..0.97).contains(&new), "{new}");
-        assert_eq!(moon_phase_name(full, true), "Luna llena");
         assert!(moon_lit(full) > 0.99);
         // First quarter 2025-01-06 23:56 UTC.
-        assert_eq!(moon_phase_name(moon_age(&at(2025, 1, 6, 23)), false), "First Quarter");
+        let quarter = moon_age(&at(2025, 1, 6, 23));
+        assert!((quarter - 0.25).abs() < 0.034, "{quarter}");
     }
 }

@@ -11,10 +11,11 @@
 
 <p align="center">
   <b>Karalume</b> shows synced, karaoke-style lyrics for whatever is playing on your PC.<br>
-  Use it as a full player or as a transparent widget that floats over everything else.
+  Use it as a full player or as a translucent horizontal widget that shows lyrics, track details, and the local time.
 </p>
 
 <p align="center">
+  <a href="https://karalumewebapp.vercel.app/">Website</a> ·
   <a href="#-features">Features</a> ·
   <a href="#-getting-started">Getting started</a> ·
   <a href="#-controls">Controls</a> ·
@@ -41,7 +42,7 @@
   <tr>
     <td valign="top">
       <h3>🪟 Player or floating widget</h3>
-      The <b>Player</b> is a card with the album art, scrolling lyrics, a progress bar and playback controls. The <b>Widget</b> is a borderless, always-on-top strip of lyrics whose background can be fully see-through.
+      The <b>Player</b> shows the local time, album art, scrolling lyrics, progress and playback controls. At narrow widths, playback and lyric adjustments move onto separate rows. Press <kbd>W</kbd> for the floating <b>Widget</b>, a horizontal strip with lyrics on the left and the local time, song and artist on the right. Press <kbd>O</kbd> to adjust its translucent background.
     </td>
     <td valign="top">
       <h3>🎨 Themes from the album art</h3>
@@ -51,7 +52,14 @@
   <tr>
     <td colspan="2" valign="top">
       <h3>💿 Fullscreen turntable</h3>
-      Press <kbd>F11</kbd> for a turntable that plays along: the platter spins at 33⅓ rpm with the album cover as its label, the tonearm moves across the record as the song goes on and returns to its rest when it ends, and the record is swapped for a new one when the song changes. Pick a scene with <kbd>V</kbd>, each with its own turntable: <b>Café</b> (a sunlit café table with steam rising from the coffee, and a photorealistic oak turntable), <b>Karaoke</b> (a quiet lounge stage under one spotlight, a black-and-gold deck and sing-along lyrics with a 3-2-1 count-in, over a waveform of the song), <b>Home</b> (a starry window and a crackling fire in 8-bit pixel art, with a pixel-art deck and record) or <b>Night</b> (a dark sky with shooting stars and tonight's Moon in its real phase, a clock with this month's calendar, a quote that suits the music's mood, and dim yellow-and-white lyrics, made for listening in the dark). The Café, Karaoke and Home backdrops, the café turntable and the Moon were generated with ElevenLabs, the backdrops in a 21:9 and a 16:9 version so they fit any screen.
+      Press <kbd>F11</kbd> to open fullscreen and <kbd>V</kbd> to cycle through five scenes. Each scene shows the local time, date and calendar in a matching style. The turntable spins at 33⅓ rpm with the album cover as its label, and the tonearm tracks playback.
+      <ul>
+        <li><b>Café</b> pairs a sunlit table and rising coffee steam with a realistic oak turntable.</li>
+        <li><b>Karaoke</b> gives the lyrics the spotlight, with a 3-2-1 count-in, a waveform and a black-and-gold turntable fitted to the side table.</li>
+        <li><b>Home</b> has a starry window, a crackling fire and a matching 8-bit turntable.</li>
+        <li><b>Night</b> looks up through a dark forest at the current Moon phase. A firefly crosses the overhead turntable, a serpentine line shows song progress, and a quote follows the mood of the music. The scene typography follows the selected lyrics font.</li>
+        <li><b>Minimalist</b> uses a drafting grid, red accents and an overhead turntable. The split-circle button by the exit switches between cream and graphite and remembers your choice.</li>
+      </ul>
     </td>
   </tr>
   <tr>
@@ -70,7 +78,7 @@
 
 ### Download
 
-Get the latest version from [**Releases**](https://github.com/Dromos-Labs-Co/Karalume/releases/latest). There are two versions:
+Get the latest version from [**Releases**](https://github.com/Dromos-Labs-Co/Karalume/releases/latest). The installer and portable ZIP are available for Windows 10 and 11.
 
 | | File | Best for |
 |---|---|---|
@@ -104,7 +112,7 @@ Play a song in any app and Karalume picks it up within a second.
 ### Launch options
 
 ```powershell
-karalume.exe --widget --theme album --karaoke neon --font auto --opacity 0
+karalume.exe --widget --theme album --karaoke neon --font auto --opacity 0.84
 ```
 
 | Flag | What it does |
@@ -113,11 +121,11 @@ karalume.exe --widget --theme album --karaoke neon --font auto --opacity 0
 | `--theme <name>` | `karalume`, `album`, `aurora`, `midnight`, `mono`, `paper`, `rose`, `ocean`, `forest`, `sunset` |
 | `--font <mood>` | `auto`, `clean`, `calm`, `aggressive`, `chill`, `electric` |
 | `--karaoke <style>` | `sweep`, `bounce`, `wave`, `neon`, `off` |
-| `--opacity <0..1>` | Background opacity of the widget |
+| `--opacity <0.68..0.92>` | Background opacity of the widget |
 | `--romanize on\|off` | Pronunciation subtitles |
 | `--panel` | Open the customization panel |
 | `--guide [page]` | Open the quick guide, optionally on a given page (1–5) |
-| `--stage [scene]` | Open the fullscreen turntable: `cafe`, `karaoke`, `home` or `night` |
+| `--stage [scene]` | Open the fullscreen turntable: `café`, `karaoke`, `home`, `night` or `minimalist` |
 | `--windowed` | With `--stage`, show it in a 1280×720 window instead of fullscreen |
 | `--demo "Artist" "Title" <start> [duration]` | Simulate a song, for testing without a player. When it ends, a "next" song starts so you can see the record swap |
 
@@ -130,6 +138,7 @@ karalume.exe --widget --theme album --karaoke neon --font auto --opacity 0
 | Switch player ↔ widget | Double-click, the window button, or <kbd>W</kbd> |
 | Fullscreen turntable | <kbd>F11</kbd> or the record button in the player. <kbd>Esc</kbd> or double-click to leave |
 | Turntable scene / play-pause | <kbd>V</kbd> / <kbd>Space</kbd> (in fullscreen) |
+| Minimalist light / dark | Split-circle button next to the fullscreen exit |
 | Always on top | Pin button or <kbd>P</kbd> |
 | Widget background opacity | ◐ button or <kbd>O</kbd> |
 | Lyrics too early or late | <kbd>[</kbd> / <kbd>]</kbd> (±0.25 s) |

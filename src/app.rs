@@ -23,13 +23,33 @@ enum Mode {
     Widget,
 }
 
+impl Mode {
+    fn window_bounds(self) -> (egui::Vec2, egui::Vec2) {
+        match self {
+            Self::Player => (vec2(260.0, 340.0), egui::Vec2::INFINITY),
+            Self::Widget => (vec2(360.0, 118.0), vec2(16384.0, 210.0)),
+        }
+    }
+
+    fn apply_window_bounds(self, ctx: &egui::Context) {
+        let (min, max) = self.window_bounds();
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min));
+        ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(max));
+    }
+
+    fn fit_size(self, size: [f32; 2]) -> egui::Vec2 {
+        let (min, max) = self.window_bounds();
+        egui::Vec2::from(size).clamp(min, max)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
     mode: Mode,
     /// Added to the playback position, for lyrics that are early/late.
     offset_ms: i64,
-    /// Background opacity of the floating widget (0 = fully transparent).
+    /// Background opacity of the translucent widget.
     widget_opacity: f32,
     font_scale: f32,
     always_on_top: bool,
@@ -44,6 +64,8 @@ struct Settings {
     guide_done: bool,
     /// Scene of the fullscreen turntable.
     scene: Scene,
+    /// Dark drafting paper for the Minimalist scene.
+    minimalist_dark: bool,
 }
 
 impl Default for Settings {
@@ -51,7 +73,7 @@ impl Default for Settings {
         Self {
             mode: Mode::Player,
             offset_ms: 0,
-            widget_opacity: 0.0,
+            widget_opacity: 0.84,
             font_scale: 1.0,
             always_on_top: true,
             theme: ThemeId::Karalume,
@@ -59,9 +81,10 @@ impl Default for Settings {
             karaoke: KStyle::Sweep,
             romanize: true,
             player_size: [400.0, 640.0],
-            widget_size: [680.0, 190.0],
+            widget_size: [680.0, 142.0],
             guide_done: false,
             scene: Scene::Cafe,
+            minimalist_dark: false,
         }
     }
 }
@@ -161,7 +184,7 @@ pub struct LyricApp {
     fps_frames: std::collections::VecDeque<Instant>,
 }
 
-const OPACITY_STEPS: [f32; 4] = [0.0, 0.3, 0.55, 0.8];
+const OPACITY_STEPS: [f32; 4] = [0.68, 0.76, 0.84, 0.92];
 
 impl LyricApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -192,7 +215,7 @@ impl LyricApp {
                 }
                 "--stage" => {
                     open_stage = true;
-                    if let Some(sc) = Scene::ALL.iter().find(|s| s.name(false).to_lowercase() == value) {
+                    if let Some(sc) = Scene::ALL.iter().find(|s| [s.name(false), s.name(true)].iter().any(|name| name.to_lowercase() == value)) {
                         settings.scene = *sc;
                     }
                 }
@@ -225,8 +248,10 @@ impl LyricApp {
                     }
                 }
                 "--opacity" => {
-                    if let Ok(v) = value.parse::<f32>() {
-                        settings.widget_opacity = v.clamp(0.0, 1.0);
+                    if let Ok(v) = value.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        settings.widget_opacity = v;
                     }
                 }
                 _ => {}
@@ -240,12 +265,20 @@ impl LyricApp {
             settings.mode = Mode::Player;
             settings.player_size = guide_size(settings.player_size);
         }
+        settings.widget_opacity = if settings.widget_opacity.is_finite() {
+            settings.widget_opacity.clamp(OPACITY_STEPS[0], OPACITY_STEPS[3])
+        } else {
+            Settings::default().widget_opacity
+        };
         let size = match settings.mode {
             Mode::Player => settings.player_size,
             Mode::Widget => settings.widget_size,
         };
-        cc.egui_ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.into()));
         let open_stage = open_stage && !open_guide;
+        if !open_stage {
+            settings.mode.apply_window_bounds(&cc.egui_ctx);
+        }
+        cc.egui_ctx.send_viewport_cmd(ViewportCommand::InnerSize(settings.mode.fit_size(size)));
         if open_stage {
             if let Some(size) = windowed {
                 cc.egui_ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
@@ -353,7 +386,8 @@ impl LyricApp {
             Mode::Player => self.settings.player_size,
             Mode::Widget => self.settings.widget_size,
         };
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.into()));
+        mode.apply_window_bounds(ctx);
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(mode.fit_size(size)));
         self.scroll = f32::NAN;
     }
 
@@ -383,9 +417,9 @@ impl LyricApp {
     }
 
     fn cycle_opacity(&mut self) {
-        let cur = self.settings.widget_opacity;
-        let idx = OPACITY_STEPS.iter().position(|v| (*v - cur).abs() < 0.01).unwrap_or(0);
-        self.settings.widget_opacity = OPACITY_STEPS[(idx + 1) % OPACITY_STEPS.len()];
+        self.settings.widget_opacity = OPACITY_STEPS.into_iter()
+            .find(|v| *v > self.settings.widget_opacity + 0.005)
+            .unwrap_or(OPACITY_STEPS[0]);
         self.show_toast(&format!("Background {:.0}%", self.settings.widget_opacity * 100.0));
     }
 
@@ -448,6 +482,11 @@ impl LyricApp {
     /// Lyrics in `area`, colored with `look` (the stage scenes have their own).
     fn lyrics_area_in(&mut self, ui: &Ui, area: Rect, style: &LyricsStyle, look: &Look) -> bool {
         let dt = ui.input(|i| i.stable_dt).min(0.1);
+        let supporting_font = if self.stage && self.settings.scene == Scene::Night {
+            style.mood.family()
+        } else {
+            draw::semibold()
+        };
         let (big, small): (String, String) = match &self.lyrics {
             LyricsState::NoTrack => (
                 "Play something".into(),
@@ -469,7 +508,7 @@ impl LyricApp {
                 }
                 let pos = self.position_ms();
                 let view = View { lines: &lines, roman: &roman, pos_ms: pos, plain_progress: None, key: &self.track_key };
-                return draw_lyrics(ui, area, &view, style, look, &mut self.scroll, dt);
+                return draw_lyrics(ui, area, &view, style, look, &mut self.scroll, dt, &supporting_font);
             }
             LyricsState::Ready(Lyrics::Plain(lines)) => {
                 let dur = self.now.as_ref().map(|n| n.track.duration_ms).unwrap_or(0);
@@ -477,7 +516,7 @@ impl LyricApp {
                 let lines: Vec<LyricLine> = lines.iter().map(|t| LyricLine { time_ms: 0, text: t.clone() }).collect();
                 let roman = if self.settings.romanize { self.roman.clone() } else { Vec::new() };
                 let view = View { lines: &lines, roman: &roman, pos_ms: 0.0, plain_progress: Some(progress), key: &self.track_key };
-                return draw_lyrics(ui, area, &view, style, look, &mut self.scroll, dt);
+                return draw_lyrics(ui, area, &view, style, look, &mut self.scroll, dt, &supporting_font);
             }
         };
         let painter = ui.painter();
@@ -491,7 +530,7 @@ impl LyricApp {
             .wrap(area.width())
             .center()
             .layout(painter, mood.transform(&big));
-        let g2 = Text::new((style.font_size * 0.5).max(12.0), draw::semibold()).wrap(area.width()).center().layout(painter, small);
+        let g2 = Text::new((style.font_size * 0.5).max(12.0), supporting_font).wrap(area.width()).center().layout(painter, small);
         let total = g1.size().y + if g2.is_empty() { 0.0 } else { g2.size().y + 6.0 };
         let mut y = area.center().y - total / 2.0;
         let x = area.center().x;
@@ -544,11 +583,12 @@ impl LyricApp {
             self.set_mode(&ctx, Mode::Widget);
         }
 
-        let inner = rect.shrink2(vec2(24.0, 20.0));
+        let narrow = rect.width() < 340.0;
+        let inner = rect.shrink2(vec2(if narrow { 16.0 } else { 24.0 }, 20.0));
 
-        // Header: caption + window buttons
-        let bs = 28.0;
-        let mut bx = inner.right() - bs + 6.0;
+        // Header: local time, optional caption and window buttons.
+        let bs = if narrow { 24.0 } else { 28.0 };
+        let mut bx = inner.right() - bs;
         let by = inner.top() - 4.0;
         let header_btn = |ui: &mut Ui, x: f32, id: &str, tip: &str, icon: Icon| {
             icon_button(ui, Rect::from_min_size(pos2(x, by), vec2(bs, bs)), id, tip, icon, ink, 1.0).clicked()
@@ -577,19 +617,26 @@ impl LyricApp {
             self.set_stage(&ctx, true);
         }
 
-        let source = self.now.as_ref().map(|n| n.track.source.to_uppercase()).unwrap_or_default();
-        let mut caption = if source.is_empty() { "KARALUME".to_string() } else { format!("NOW PLAYING  ·  {source}") };
-        if let Some(g) = &self.genre {
-            caption.push_str(&format!("  ·  {}", g.to_uppercase()));
+        let time = Text::new(13.0, draw::bold()).layout(&painter, local_clock_text());
+        let header_y = by + bs / 2.0;
+        draw::paint(&painter, pos2(inner.left(), header_y - time.size().y / 2.0), &time, look.ink(0.9));
+        let caption_left = inner.left() + time.size().x + 14.0;
+        let caption_width = bx - caption_left - 30.0;
+        if caption_width >= 48.0 {
+            let source = self.now.as_ref().map(|n| n.track.source.to_uppercase()).unwrap_or_default();
+            let mut caption = if source.is_empty() { "KARALUME".to_string() } else { format!("NOW PLAYING  ·  {source}") };
+            if let Some(g) = &self.genre {
+                caption.push_str(&format!("  ·  {}", g.to_uppercase()));
+            }
+            let cap = Text::new(10.5, draw::semibold()).spacing(1.4).truncate(caption_width).layout(&painter, caption);
+            draw::logo_mark(&painter, Rect::from_center_size(pos2(caption_left + 8.0, header_y), vec2(18.0, 18.0)), &look);
+            draw::paint(&painter, pos2(caption_left + 22.0, header_y - cap.size().y / 2.0), &cap, look.ink(0.6));
         }
-        let cap = Text::new(10.5, draw::semibold()).spacing(1.4).truncate(bx - inner.left() - 30.0).layout(&painter, caption);
-        draw::logo_mark(&painter, Rect::from_center_size(pos2(inner.left() + 8.0, inner.top() + 10.0), vec2(20.0, 20.0)), &look);
-        draw::paint(&painter, pos2(inner.left() + 22.0, inner.top() + 10.0 - cap.size().y / 2.0), &cap, look.ink(0.6));
 
         // Cover + title / artist
         let mood = self.mood();
         let top = inner.top() + 32.0;
-        let cover_size = 60.0;
+        let cover_size = if narrow { 50.0 } else { 60.0 };
         let mut text_left = inner.left();
         if let Some(cover) = &self.cover {
             let r = Rect::from_min_size(pos2(inner.left(), top), vec2(cover_size, cover_size));
@@ -614,10 +661,23 @@ impl LyricApp {
         draw::paint(&painter, pos2(text_left, y), &ag, look.ink(0.6));
         let header_bottom = if self.cover.is_some() { top + cover_size } else { y + ag.size().y };
 
-        // Lyrics (or the settings panel)
-        let area = Rect::from_min_max(pos2(inner.left(), header_bottom + 16.0), pos2(inner.right(), inner.bottom() - 96.0));
+        // Give the secondary controls their own row when they cannot fit beside playback.
+        let offset = Text::new(11.5, draw::semibold()).truncate((inner.width() - 116.0).max(0.0))
+            .layout(&painter, format!("{:+.2}s", self.settings.offset_ms as f64 / 1000.0));
+        let cx = inner.center().x;
+        let transport_half = 56.0 + 34.0 / 2.0;
+        let side_room = inner.width() / 2.0 - transport_half - 8.0;
+        let split_controls = side_room < (56.0 + offset.size().x).max(52.0);
+        let aux_y = inner.bottom() - 18.0;
+        let cy = aux_y - if split_controls { 38.0 } else { 0.0 };
+        let bar_y = cy - 56.0;
+        let area = Rect::from_min_max(pos2(inner.left(), header_bottom + 16.0), pos2(inner.right(), bar_y - 22.0));
         let mut animating = if self.show_panel {
-            self.settings_panel(ui, area);
+            let mut panel = ui.new_child(egui::UiBuilder::new().id_salt("player-options").max_rect(area));
+            panel.set_clip_rect(painter.clip_rect().intersect(area));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut panel, |ui| {
+                self.settings_panel(ui, ui.max_rect());
+            });
             false
         } else {
             let style = LyricsStyle {
@@ -631,11 +691,12 @@ impl LyricApp {
                 mood,
                 rest: None,
             };
-            self.lyrics_area(ui, area, &style)
+            let mut lyrics_ui = ui.new_child(egui::UiBuilder::new().id_salt("player-lyrics").max_rect(area));
+            lyrics_ui.set_clip_rect(painter.clip_rect().intersect(area));
+            self.lyrics_area(&lyrics_ui, area, &style)
         };
 
         // Progress bar
-        let bar_y = inner.bottom() - 74.0;
         let (pos, dur, playing) = match &self.now {
             Some(n) => (self.clock.now(), n.track.duration_ms as f64, n.playing),
             None => (0.0, 0.0, false),
@@ -652,8 +713,6 @@ impl LyricApp {
         draw::paint(&painter, pos2(inner.right() - tr.size().x, bar_y + 10.0), &tr, look.ink(0.5));
 
         // Transport controls
-        let cy = inner.bottom() - 18.0;
-        let cx = inner.center().x;
         if icon_button(ui, Rect::from_center_size(pos2(cx - 56.0, cy), vec2(34.0, 34.0)), "prev", "Previous", Icon::Prev, ink, 1.0).clicked() {
             self.media.send(Command::Previous);
         }
@@ -672,25 +731,27 @@ impl LyricApp {
 
         // Offset control (left)
         let ox = inner.left();
-        if text_button(ui, Rect::from_min_size(pos2(ox, cy - 12.0), vec2(24.0, 24.0)), "off-", "−", "Lyrics earlier ( [ )", ink, 1.0).clicked() {
+        if text_button(ui, Rect::from_min_size(pos2(ox, aux_y - 12.0), vec2(24.0, 24.0)), "off-", "−", "Lyrics earlier ( [ )", ink, 1.0).clicked() {
             self.nudge_offset(-250);
         }
-        let og = Text::new(11.5, draw::semibold()).layout(&painter, format!("{:+.2}s", self.settings.offset_ms as f64 / 1000.0));
-        draw::paint(&painter, pos2(ox + 28.0, cy - og.size().y / 2.0), &og, look.ink(0.5));
-        if text_button(ui, Rect::from_min_size(pos2(ox + 32.0 + og.size().x, cy - 12.0), vec2(24.0, 24.0)), "off+", "+", "Lyrics later ( ] )", ink, 1.0).clicked() {
+        draw::paint(&painter, pos2(ox + 28.0, aux_y - offset.size().y / 2.0), &offset, look.ink(0.5));
+        if text_button(ui, Rect::from_min_size(pos2(ox + 32.0 + offset.size().x, aux_y - 12.0), vec2(24.0, 24.0)), "off+", "+", "Lyrics later ( ] )", ink, 1.0).clicked() {
             self.nudge_offset(250);
         }
 
         // Text size (right)
         let rx = inner.right();
-        if text_button(ui, Rect::from_min_size(pos2(rx - 24.0, cy - 12.0), vec2(24.0, 24.0)), "font+", "A+", "Bigger text", ink, 1.0).clicked() {
+        if text_button(ui, Rect::from_min_size(pos2(rx - 24.0, aux_y - 12.0), vec2(24.0, 24.0)), "font+", "A+", "Bigger text", ink, 1.0).clicked() {
             self.nudge_font(0.1);
         }
-        if text_button(ui, Rect::from_min_size(pos2(rx - 52.0, cy - 12.0), vec2(24.0, 24.0)), "font-", "A−", "Smaller text", ink, 1.0).clicked() {
+        if text_button(ui, Rect::from_min_size(pos2(rx - 52.0, aux_y - 12.0), vec2(24.0, 24.0)), "font-", "A−", "Smaller text", ink, 1.0).clicked() {
             self.nudge_font(-0.1);
         }
 
         resize_grip(ui, rect, ink, 1.0);
+        if !self.show_panel && !self.asking_update {
+            self.update_pill(ui, pos2(cx, bar_y - 38.0));
+        }
         animating |= self.toast.is_some();
         self.draw_toast(ui, rect);
         animating
@@ -710,7 +771,7 @@ impl LyricApp {
 
         // Themes
         y += label(y, "THEME");
-        let cols = 5;
+        let cols = if area.width() < 305.0 { 3 } else { 5 };
         let gap = 8.0;
         let sw = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
         let sh = 42.0;
@@ -753,7 +814,7 @@ impl LyricApp {
                 Stroke::new(1.0, look.ink(0.12 + 0.25 * hv))
             };
             painter.rect_stroke(rect, 9.0, stroke, StrokeKind::Outside);
-            let name = Text::new(11.0, draw::semibold()).layout(&painter, id.name().to_string());
+            let name = Text::new(11.0, draw::semibold()).truncate(sw).layout(&painter, id.name().to_string());
             draw::paint(&painter, pos2(rect.center().x - name.size().x / 2.0, rect.bottom() + 4.0), &name, look.ink(if selected { 0.95 } else { 0.55 }));
             if resp.clicked() {
                 picked_theme = Some(*id);
@@ -815,7 +876,7 @@ impl LyricApp {
         y += label(y, "PRONUNCIATION (JAPANESE, KOREAN, CHINESE…)");
         let on = self.settings.romanize;
         let mut picked_r = None;
-        chips(
+        y = chips(
             ui,
             &painter,
             left,
@@ -829,6 +890,7 @@ impl LyricApp {
         if let Some(r) = picked_r {
             self.settings.romanize = r;
         }
+        ui.advance_cursor_after_rect(Rect::from_min_max(area.min, pos2(area.right(), y + 4.0)));
     }
 
     /// Asks whether to update now. Nothing installs unless the user says so;
@@ -916,7 +978,7 @@ impl LyricApp {
     }
 
     /// "Karalume X is ready · Update now" (or "… is out · Get it" for portable copies).
-    fn update_pill(&mut self, ui: &mut Ui, rect: Rect) {
+    fn update_pill(&mut self, ui: &mut Ui, center: Pos2) {
         let Some(found) = self.updater.found.clone() else { return };
         let es = crate::guide::system_is_spanish();
         let (text, action) = match &found {
@@ -935,7 +997,7 @@ impl LyricApp {
         let ag = Text::new(12.5, draw::bold()).layout(&painter, action.to_string());
         let h = 30.0;
         let w = tg.size().x + ag.size().x + 44.0;
-        let r = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 128.0), vec2(w, h));
+        let r = Rect::from_center_size(center, vec2(w, h));
         let resp = ui.interact(r, Id::unique("update-pill"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let hv = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
         painter.rect_filled(r, h / 2.0, draw::rgb(draw::mix(look.bg_bottom, look.accent, 0.18 + 0.12 * hv), 0.97));
@@ -962,16 +1024,11 @@ impl LyricApp {
         let hovered = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p));
         let hv = ctx.animate_bool_with_time(Id::unique("widget-hover"), hovered, 0.2);
 
-        let bg = self.settings.widget_opacity.max(0.45 * hv);
-        if bg > 0.005 {
-            let lava = self.lava_texture(&ctx, rect.size());
-            theme::paint_background(&painter, rect, 18.0, &self.look, lava.as_ref(), bg);
-        }
+        let lava = self.lava_texture(&ctx, rect.size());
         let look = self.look;
         let ink = look.fg;
-        if hv > 0.01 {
-            painter.rect_stroke(rect.shrink(0.5), 18.0, Stroke::new(1.0, look.ink(0.16 * hv)), StrokeKind::Inside);
-        }
+        theme::paint_background(&painter, rect, 18.0, &look, lava.as_ref(), self.settings.widget_opacity);
+        painter.rect_stroke(rect.shrink(0.5), 18.0, Stroke::new(1.0, look.ink(0.14 + 0.1 * hv)), StrokeKind::Inside);
 
         let drag = ui.interact(rect, Id::unique("drag-bg"), Sense::click_and_drag());
         if drag.drag_started() {
@@ -981,11 +1038,35 @@ impl LyricApp {
             self.set_mode(&ctx, Mode::Player);
         }
 
-        let area = rect.shrink2(vec2(20.0, 14.0));
+        let inner = rect.shrink2(vec2(14.0, 10.0));
+        let footer = inner.bottom() - 24.0;
+        let content_bottom = footer - 5.0;
+        let details_width = (inner.width() * 0.32).clamp(106.0, 220.0);
+        let details_left = inner.right() - details_width;
+        let divider_x = details_left - 10.0;
+        let area = Rect::from_min_max(inner.min, pos2(divider_x - 10.0, content_bottom));
+        painter.line_segment(
+            [pos2(divider_x, inner.top() + 4.0), pos2(divider_x, content_bottom - 4.0)],
+            Stroke::new(1.0, look.ink(0.18)),
+        );
+
+        let clock = Text::new(13.0, draw::bold()).layout(&painter, local_clock_text());
+        draw::paint(&painter, pos2(details_left, inner.top()), &clock, look.ink(0.9));
+        let es = crate::guide::system_is_spanish();
+        let (title, artist) = self.now.as_ref().map_or(
+            (if es { "Nada sonando" } else { "Nothing playing" }, ""),
+            |n| (n.track.title.as_str(), n.track.artist.as_str()),
+        );
+        let title = Text::new(15.0, draw::bold()).truncate(details_width).layout(&painter, title);
+        let artist = Text::new(12.0, draw::semibold()).truncate(details_width).layout(&painter, artist);
+        let title_top = inner.top() + clock.size().y + 5.0;
+        draw::paint(&painter, pos2(details_left, title_top), &title, look.ink(0.94));
+        draw::paint(&painter, pos2(details_left, title_top + title.size().y + 2.0), &artist, look.ink(0.72));
+
         let style = LyricsStyle {
-            font_size: 28.0 * self.settings.font_scale,
+            font_size: (area.height() * 0.32).clamp(16.0, 27.0) * self.settings.font_scale,
             gap: 8.0,
-            center: true,
+            center: false,
             anchor: 0.5,
             shadow: true,
             halo: false,
@@ -993,14 +1074,16 @@ impl LyricApp {
             mood: self.mood(),
             rest: None,
         };
-        let mut animating = self.lyrics_area(ui, area, &style);
+        let mut lyrics_ui = ui.new_child(egui::UiBuilder::new().id_salt("widget-lyrics").max_rect(area));
+        lyrics_ui.set_clip_rect(painter.clip_rect().intersect(area));
+        let mut animating = self.lyrics_area(&lyrics_ui, area, &style);
 
         // Hover controls
         if hv > 0.01 {
             let a = hv;
             let bs = 24.0;
-            let top = rect.top() + 8.0;
-            let mut x = rect.right() - 10.0 - bs;
+            let top = footer;
+            let mut x = inner.right() - 10.0 - bs;
             let active = hv > 0.6;
             let b = |ui: &mut Ui, x: f32, id: &str, tip: &str, icon: Icon| {
                 active && icon_button(ui, Rect::from_min_size(pos2(x, top), vec2(bs, bs)), id, tip, icon, ink, a).clicked()
@@ -1054,19 +1137,6 @@ impl LyricApp {
             x -= bs + 2.0;
             if t(ui, x, "w-off-", "−", "Lyrics earlier ( [ )") {
                 self.nudge_offset(-250);
-            }
-            x -= 8.0;
-
-            let mut left = rect.left() + 14.0;
-            if let Some(cover) = &self.cover {
-                let r = Rect::from_min_size(pos2(left, top), vec2(bs, bs));
-                theme::textured_rounded(&painter, r, 5.0, cover.tex.id(), Color32::from_white_alpha((a * 255.0) as u8));
-                left += bs + 8.0;
-            }
-            if let Some(n) = &self.now {
-                let label = format!("{}  —  {}", n.track.title, n.track.artist);
-                let g = Text::new(12.0, draw::semibold()).truncate((x - left).max(10.0)).layout(&painter, label);
-                draw::paint(&painter, pos2(left, top + bs / 2.0 - g.size().y / 2.0), &g, look.ink(0.75 * a));
             }
             resize_grip(ui, rect, ink, a);
             animating |= hv < 0.99;
@@ -1152,10 +1222,15 @@ impl LyricApp {
         if on {
             // Start with the arm parked so it swings over and drops the needle.
             self.deck.track_changed(self.now.is_some(), false);
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(260.0, 110.0)));
+            ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY));
         } else {
             self.scene_art = stage::SceneArt::default(); // free the painting
         }
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(on));
+        if !on {
+            self.settings.mode.apply_window_bounds(ctx);
+        }
     }
 
     fn song_progress(&self) -> f32 {
@@ -1170,7 +1245,7 @@ impl LyricApp {
         let t = ctx.input(|i| i.time) as f32;
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
         let scene = self.settings.scene;
-        let look = scene.look();
+        let look = scene.look(self.settings.minimalist_dark);
         let es = crate::guide::system_is_spanish();
 
         let input = stage::DeckInput { has_track: self.now.is_some(), playing: self.clock.playing, progress: self.song_progress() };
@@ -1186,26 +1261,28 @@ impl LyricApp {
             None => (if es { "Nada sonando" } else { "Nothing playing" }.to_string(), if es { "Pon música en cualquier app" } else { "Play music in any app" }.to_string()),
         };
 
-        if scene == Scene::Night {
-            self.ui_stage_night(ui, rect, &look, t, &title, &artist, es);
-        } else {
-            let wide = stage::wants_wide(rect);
-            match self.scene_art.get(&ctx, scene, wide) {
-                Some(tex) => self.ui_stage_art(ui, rect, scene, wide, &tex, &look, label.as_ref(), t, &title, &artist, es),
-                // The painting decodes in a moment; until then, its colors.
-                None => stage::vgrad(ui.painter(), rect, draw::rgb(look.bg_top, 1.0), draw::rgb(look.bg_bottom, 1.0)),
+        match scene {
+            Scene::Night => self.ui_stage_night(ui, rect, &look, label.as_ref(), t, &title, &artist, es),
+            Scene::Minimalist => self.ui_stage_minimalist(ui, rect, &look, label.as_ref(), t, &title, &artist, es),
+            _ => {
+                let wide = stage::wants_wide(rect);
+                match self.scene_art.get(&ctx, scene, wide) {
+                    Some(tex) => self.ui_stage_art(ui, rect, scene, wide, &tex, &look, label.as_ref(), t, &title, &artist, es),
+                    None => stage::vgrad(ui.painter(), rect, draw::rgb(look.bg_top, 1.0), draw::rgb(look.bg_bottom, 1.0)),
+                }
             }
         }
         self.stage_chrome(ui, rect, &look, es);
         self.draw_toast(ui, rect);
     }
 
-    /// Night: a dark sky with falling stars and tonight's Moon in its real
-    /// phase, a quiet clock with this month's calendar, a quote that suits
-    /// the music, and soft white-and-yellow lyrics. Kept dim for dark rooms.
+    /// Night: a view up from the forest to tonight's Moon, with the clock,
+    /// turntable, lyrics and a quote for the music.
     #[allow(clippy::too_many_arguments)]
-    fn ui_stage_night(&mut self, ui: &mut Ui, rect: Rect, look: &Look, t: f32, title: &str, artist: &str, es: bool) {
+    fn ui_stage_night(&mut self, ui: &mut Ui, rect: Rect, look: &Look, label: Option<&stage::Label>, t: f32, title: &str, artist: &str, es: bool) {
         let painter = ui.painter().clone();
+        let mood = self.mood();
+        let family = mood.family();
         let h = rect.height();
         let w = rect.width();
         let portrait = w < h * 1.2;
@@ -1214,29 +1291,42 @@ impl LyricApp {
         // KARALUME_MOON_AGE (0..1) shows another phase, for testing.
         let age = std::env::var("KARALUME_MOON_AGE").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| crate::clock::moon_age(&crate::clock::now()));
         let lit = crate::clock::moon_lit(age);
-        let (mc, mr) = if portrait { (rect.lerp_inside(vec2(0.86, 0.05)), h * 0.028) } else { (rect.lerp_inside(vec2(0.905, 0.16)), h * 0.052) };
+        let (mc, mr) = if portrait {
+            (rect.lerp_inside(vec2(0.78, 0.18)), (h * 0.035).min(w * 0.055))
+        } else {
+            (rect.lerp_inside(vec2(0.80, 0.20)), h * 0.052)
+        };
         stage::night_sky(&painter, rect, t, lit, Some((mc, mr)));
         let moon_tex = self.scene_art.moon.get(ui.ctx()).and_then(|t| t.first().map(|t| t.id()));
         stage::draw_moon(&painter, mc, mr, moon_tex, age, stage::sky_color(rect, mc.y));
-        if !portrait {
-            let cap = format!("{}  ·  {}%", crate::clock::moon_phase_name(age, es).to_uppercase(), (lit * 100.0).round());
-            let g = Text::new(h * 0.0135, draw::semibold()).spacing(2.0).center().layout(&painter, cap);
-            let x = mc.x.min(rect.right() - g.size().x / 2.0 - 12.0);
-            draw::paint(&painter, pos2(x, mc.y + mr * 1.9), &g, draw::rgb(look.fg, 0.3));
-        }
+        // Composite the trees over the entire sky, including the meteor trails.
+        self.scene_art.draw_night_canopy(&painter, rect);
 
-        let side = if portrait {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.1, 0.06)), rect.lerp_inside(vec2(0.9, 0.24)))
+        let (clock_r, deck_r) = if portrait {
+            (
+                Rect::from_min_max(rect.lerp_inside(vec2(0.05, 0.075)), rect.lerp_inside(vec2(0.71, 0.255))),
+                Rect::from_min_max(rect.lerp_inside(vec2(0.08, 0.78)), rect.lerp_inside(vec2(0.42, 0.94))),
+            )
         } else {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.06, 0.0)), rect.lerp_inside(vec2(0.29, 0.8)))
+            (
+                Rect::from_min_max(rect.lerp_inside(vec2(0.045, 0.095)), rect.lerp_inside(vec2(0.315, 0.625))),
+                Rect::from_min_max(rect.lerp_inside(vec2(0.075, 0.68)), rect.lerp_inside(vec2(0.285, 0.92))),
+            )
         };
-        self.night_clock(&painter, side, look, es, !portrait);
+        self.stage_clock(&painter, clock_r, Scene::Night, look, es, portrait);
+        let (center, scale) = stage::deck_fit(deck_r, 1.0);
+        let chassis = self.scene_art.night_turntable.get(ui.ctx()).and_then(|t| t.first().map(|t| t.id()));
+        let mut deck_style = Scene::Night.deck_style();
+        deck_style.label_font = family.clone();
+        stage::draw_deck(&painter, center, scale, 1.0, &self.deck, &deck_style, label, t, None, chassis);
+        stage::draw_firefly(&painter, center, scale, t);
+
         let quote_r = if portrait {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.1, 0.89)), rect.lerp_inside(vec2(0.9, 0.99)))
+            Rect::from_min_max(rect.lerp_inside(vec2(0.49, 0.76)), rect.lerp_inside(vec2(0.95, 0.96)))
         } else {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.06, 0.79)), rect.lerp_inside(vec2(0.3, 0.97)))
+            Rect::from_min_max(rect.lerp_inside(vec2(0.42, 0.76)), rect.lerp_inside(vec2(0.88, 0.92)))
         };
-        self.night_quote(&painter, quote_r, look, t, es, !portrait);
+        self.night_quote(&painter, quote_r, look, t, es, family.clone());
         if !portrait {
             // A hairline between the clock and the lyrics.
             let x = rect.left() + w * 0.325;
@@ -1244,14 +1334,13 @@ impl LyricApp {
         }
 
         let col = if portrait {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.08, 0.3)), rect.lerp_inside(vec2(0.92, 0.88)))
+            Rect::from_min_max(rect.lerp_inside(vec2(0.08, 0.27)), rect.lerp_inside(vec2(0.92, 0.68)))
         } else {
-            Rect::from_min_max(rect.lerp_inside(vec2(0.36, 0.12)), rect.lerp_inside(vec2(0.84, 0.86)))
+            Rect::from_min_max(rect.lerp_inside(vec2(0.36, 0.14)), rect.lerp_inside(vec2(0.94, 0.73)))
         };
-        let head = Text::new(h * 0.018, draw::semibold()).spacing(1.5).truncate(col.width()).center().layout(&painter, format!("{title}  ·  {artist}"));
+        let head = Text::new(h * 0.018, family.clone()).spacing(1.5).truncate(col.width()).center().layout(&painter, format!("{title}  ·  {artist}"));
         draw::paint(&painter, pos2(col.center().x, col.top()), &head, draw::rgb(look.accent, 0.45));
         let area = Rect::from_min_max(pos2(col.left(), col.top() + h * 0.06), col.right_bottom());
-        let mood = self.mood();
         // The current line in soft white, the rest in a dim yellow.
         let style = LyricsStyle {
             font_size: h * 0.036 * self.settings.font_scale,
@@ -1265,14 +1354,14 @@ impl LyricApp {
             rest: Some(look.accent),
         };
         self.lyrics_area_in(ui, area, &style, look);
-        let bar = Rect::from_min_max(pos2(col.left() + col.width() * 0.2, rect.bottom() - h * 0.06), pos2(col.right() - col.width() * 0.2, rect.bottom() - h * 0.035));
-        self.stage_progress(&painter, bar, look);
+        let progress_y = rect.top() + h * if portrait { 0.70 } else { 0.94 };
+        let bar = Rect::from_min_max(pos2(col.left() + col.width() * 0.2, progress_y), pos2(col.right() - col.width() * 0.2, progress_y + h * 0.025));
+        self.stage_progress(&painter, bar, look, h * 0.0075, family);
     }
 
     /// A quote that suits the music's mood (from its genre), changing every
-    /// minute or so with a slow fade. Left-aligned under the calendar, or
-    /// centered (`left` false).
-    fn night_quote(&self, painter: &Painter, r: Rect, look: &Look, t: f32, es: bool, left: bool) {
+    /// minute or so with a slow fade.
+    fn night_quote(&self, painter: &Painter, r: Rect, look: &Look, t: f32, es: bool, family: egui::FontFamily) {
         const EVERY: f64 = 60.0;
         let mood = FontMood::Auto.resolve(self.genre.as_deref());
         let (seed, elapsed) = match &self.now {
@@ -1290,79 +1379,104 @@ impl LyricApp {
         let fade = (into / 2.5).min((EVERY as f32 - into) / 2.5).clamp(0.0, 1.0);
         let fade = fade * fade * (3.0 - 2.0 * fade);
         let h = painter.clip_rect().height();
-        let size = (h * 0.021).max(12.0);
-        let body = Text::new(size, FontMood::Calm.family()).wrap(r.width());
-        let body = if left { body } else { body.center() };
+        let size = (h * 0.021).max(12.0).min(r.width() / 14.0);
+        let body = Text::new(size, family.clone()).wrap(r.width()).center();
         let g = body.layout(painter, format!("“{}”", if es { q.es } else { q.en }));
-        let author = Text::new(size * 0.62, draw::semibold()).spacing(2.2);
-        let author = if left { author } else { author.center() };
+        let author = Text::new(size * 0.62, family).spacing(size * 0.12).wrap(r.width()).center();
         let a = author.layout(painter, format!("— {}", q.author.to_uppercase()));
         let total = g.size().y + size * 0.6 + a.size().y;
         let y = r.top() + ((r.height() - total) / 2.0).max(0.0);
-        let x = if left { r.left() } else { r.center().x };
+        let x = r.center().x;
         draw::paint(painter, pos2(x, y), &g, draw::rgb(look.fg, 0.55 * fade));
         draw::paint(painter, pos2(x, y + g.size().y + size * 0.6), &a, draw::rgb(look.accent, 0.5 * fade));
     }
 
-    /// The night clock: the time in large thin digits, the date, and (with
-    /// `calendar`) this month with today marked. Centered in `r`.
-    fn night_clock(&self, painter: &Painter, r: Rect, look: &Look, es: bool, calendar: bool) {
+    /// The local clock and calendar, with the scene's display and label fonts.
+    fn stage_clock(&self, painter: &Painter, r: Rect, scene: Scene, look: &Look, es: bool, side_by_side: bool) {
         let now = crate::clock::now();
         let prefs = crate::clock::prefs(es);
         let h = painter.clip_rect().height();
         let ink = |a: f32| draw::rgb(look.fg, a);
-        let gold = |a: f32| draw::rgb(look.accent, a);
-        let x0 = r.left();
-        let w = r.width();
+        let accent = |a: f32| draw::rgb(look.accent, a);
+        let (digits, labels) = match scene {
+            Scene::Cafe => (self.mood().family(), draw::semibold()),
+            Scene::Karaoke => (draw::semibold(), draw::semibold()),
+            Scene::Home => (FontMood::Pixel.family(), FontMood::Pixel.family()),
+            Scene::Night => {
+                let family = self.mood().family();
+                (family.clone(), family)
+            }
+            Scene::Minimalist => (egui::FontFamily::Monospace, egui::FontFamily::Monospace),
+        };
+        let (time_r, cal_r) = if side_by_side {
+            let split = r.left() + r.width() * 0.54;
+            let gap = r.width() * 0.035;
+            (
+                Rect::from_min_max(r.min, pos2(split - gap, r.bottom())),
+                Rect::from_min_max(pos2(split + gap, r.top()), r.max),
+            )
+        } else {
+            let split = r.top() + r.height() * 0.38;
+            let gap = r.height() * 0.02;
+            (
+                Rect::from_min_max(r.min, pos2(r.right(), split - gap)),
+                Rect::from_min_max(pos2(r.left(), split + gap), r.max),
+            )
+        };
 
         let (time, ampm) = crate::clock::time_text(&now, prefs.h24);
-        let big = (h * if calendar { 0.13 } else { 0.09 }).min(w * if ampm.is_empty() { 0.34 } else { 0.29 });
-        let tg = Text::new(big, draw::thin()).spacing(-big * 0.02).layout(painter, time.clone());
-        let date = Text::new(h * 0.024, draw::semibold()).truncate(w).layout(painter, crate::clock::long_date(&now, es));
-
-        // Calendar grid size, so the whole block can be centered.
-        let cell = (w / 7.0).min(h * 0.05);
-        let weeks = (crate::clock::first_weekday(&now) + 7 - prefs.first_day) % 7 + crate::clock::days_in_month(now.year, now.month);
-        let rows = weeks.div_ceil(7);
-        let cal_h = if calendar { h * 0.05 + cell * (rows as f32 + 1.0) + h * 0.06 } else { 0.0 };
-        let block = tg.size().y + date.size().y + h * 0.01 + cal_h;
-        let mut y = if calendar { r.center().y - block / 2.0 } else { r.top() };
-        let left = if calendar { x0 } else { r.center().x - tg.size().x / 2.0 };
-
-        // Hours and minutes, with a colon that softly pulses with the seconds.
+        let big = (time_r.height() * 0.69).min(time_r.width() * if ampm.is_empty() { 0.31 } else { 0.27 });
         let (hh, mm) = time.split_once(':').unwrap_or((&time, ""));
-        let part = |s: &str| Text::new(big, draw::thin()).spacing(-big * 0.02).layout(painter, s.to_string());
+        let part = |s: &str| Text::new(big, digits.clone()).layout(painter, s.to_owned());
         let (hg, cg, mg) = (part(hh), part(":"), part(mm));
-        let pulse = 0.35 + 0.45 * (0.5 + 0.5 * (painter.ctx().input(|i| i.time) as f32 * std::f32::consts::PI).cos());
-        draw::paint(painter, pos2(left, y), &hg, ink(0.82));
-        draw::paint(painter, pos2(left + hg.size().x, y - big * 0.04), &cg, gold(pulse));
-        draw::paint(painter, pos2(left + hg.size().x + cg.size().x, y), &mg, ink(0.82));
+        let suffix = Text::new(big * 0.24, labels.clone()).layout(painter, ampm);
+        let digits_w = hg.size().x + cg.size().x + mg.size().x;
+        let suffix_gap = if ampm.is_empty() { 0.0 } else { big * 0.12 };
+        let left = time_r.center().x - (digits_w + suffix_gap + suffix.size().x) / 2.0;
+        let time_h = hg.size().y.max(mg.size().y);
+        let date_size = (time_r.height() * 0.19).min(h * 0.027).min(time_r.width() * 0.095);
+        let date = Text::new(date_size, labels.clone())
+            .wrap(time_r.width()).center().layout(painter, crate::clock::long_date(&now, es));
+        let date_gap = h * 0.005;
+        let y = time_r.center().y - (time_h + date_gap + date.size().y) / 2.0;
+        let pulse = if scene == Scene::Night {
+            let t = painter.ctx().input(|i| i.time) as f32;
+            0.55 + 0.23 * (t * std::f32::consts::PI).cos()
+        } else {
+            0.92
+        };
+        draw::paint(painter, pos2(left, y), &hg, ink(0.94));
+        draw::paint(painter, pos2(left + hg.size().x, y), &cg, accent(pulse));
+        draw::paint(painter, pos2(left + hg.size().x + cg.size().x, y), &mg, ink(0.94));
         if !ampm.is_empty() {
-            let ag = Text::new(big * 0.22, draw::semibold()).spacing(2.0).layout(painter, ampm);
-            draw::paint(painter, pos2(left + tg.size().x + big * 0.08, y + tg.size().y * 0.62), &ag, gold(0.6));
+            draw::paint(painter, pos2(left + digits_w + suffix_gap, y + time_h * 0.62), &suffix, accent(0.82));
         }
-        y += tg.size().y + h * 0.004;
-        let dx = if calendar { x0 + big * 0.04 } else { r.center().x - date.size().x / 2.0 };
-        draw::paint(painter, pos2(dx, y), &date, gold(0.72));
-        y += date.size().y;
-        if !calendar {
+        draw::paint(painter, pos2(time_r.center().x, y + time_h + date_gap), &date, ink(0.82));
+
+        let month = format!("{} {}", crate::clock::month_name(now.month, es), now.year).to_uppercase();
+        let month_size = (cal_r.height() * 0.095).min(h * 0.021).min(cal_r.width() * 0.078);
+        let month = Text::new(month_size, labels.clone()).truncate(cal_r.width()).center().layout(painter, month);
+        let grid_gap = cal_r.height() * 0.035;
+        let header_h = month.size().y + grid_gap;
+        // Fit six weeks so the time and calendar keep their positions every month.
+        let cell_w = (cal_r.width() / 7.0).min(h * 0.065);
+        let cell_h = ((cal_r.height() - header_h) / 7.0).min(h * 0.049);
+        if cell_h <= 0.0 {
             return;
         }
-
-        y += h * 0.035;
-        painter.line_segment([pos2(x0 + big * 0.04, y), pos2(x0 + cell * 7.0, y)], Stroke::new(1.0, gold(0.16)));
-        y += h * 0.025;
-        let month = format!("{} {}", crate::clock::month_name(now.month, es), now.year).to_uppercase();
-        let mg = Text::new(h * 0.015, draw::semibold()).spacing(3.0).layout(painter, month);
-        draw::paint(painter, pos2(x0 + big * 0.04, y), &mg, ink(0.5));
-        y += mg.size().y + h * 0.02;
-
-        let fs = (cell * 0.36).min(h * 0.019);
-        let at = |col: u32, row: f32| pos2(x0 + (col as f32 + 0.5) * cell, y + (row + 0.5) * cell);
+        let cx = cal_r.center().x;
+        let top = cal_r.center().y - (header_h + 7.0 * cell_h) / 2.0;
+        draw::paint(painter, pos2(cx, top), &month, accent(0.9));
+        let x0 = cx - cell_w * 3.5;
+        let line_y = top + month.size().y + grid_gap * 0.5;
+        painter.line_segment([pos2(x0, line_y), pos2(x0 + cell_w * 7.0, line_y)], Stroke::new(1.0, accent(0.30)));
+        let cell = cell_h.min(cell_w);
+        let fs = cell * 0.53;
+        let at = |col: u32, row: f32| pos2(x0 + (col as f32 + 0.5) * cell_w, top + header_h + (row + 0.5) * cell_h);
         for c in 0..7 {
-            let g = Text::new(fs * 0.85, draw::semibold()).center().layout(painter, crate::clock::weekday_initial((c + prefs.first_day) % 7, es));
+            let g = Text::new(fs * 0.85, labels.clone()).center().layout(painter, crate::clock::weekday_initial((c + prefs.first_day) % 7, es));
             let p = at(c, 0.0);
-            draw::paint(painter, pos2(p.x, p.y - g.size().y / 2.0), &g, gold(0.45));
+            draw::paint(painter, pos2(p.x, p.y - g.size().y / 2.0), &g, ink(0.58));
         }
         let offset = (crate::clock::first_weekday(&now) + 7 - prefs.first_day) % 7;
         for d in 1..=crate::clock::days_in_month(now.year, now.month) {
@@ -1370,12 +1484,12 @@ impl LyricApp {
             let p = at(k % 7, 1.0 + (k / 7) as f32);
             let today = d == now.day;
             if today {
-                painter.circle_filled(p, cell * 0.38, gold(0.2));
-                painter.circle_stroke(p, cell * 0.38, Stroke::new(1.0, gold(0.55)));
+                painter.circle_filled(p, cell * 0.43, accent(0.15));
+                painter.circle_stroke(p, cell * 0.43, Stroke::new(1.0, accent(0.78)));
             }
-            let g = Text::new(fs, if today { draw::bold() } else { egui::FontFamily::Proportional }).center().layout(painter, d.to_string());
-            let a = if today { 0.95 } else if d < now.day { 0.28 } else { 0.6 };
-            draw::paint(painter, pos2(p.x, p.y - g.size().y / 2.0), &g, if today { gold(a) } else { ink(a) });
+            let g = Text::new(fs, labels.clone()).center().layout(painter, d.to_string());
+            let a = if d < now.day { 0.49 } else { 0.81 };
+            draw::paint(painter, pos2(p.x, p.y - g.size().y / 2.0), &g, if today { accent(1.0) } else { ink(a) });
         }
     }
 
@@ -1404,25 +1518,65 @@ impl LyricApp {
         stage::draw_fx(&painter, &fit, &art.fx, t, grid);
 
         // Screens shaped unlike the painting crop it; keep things on screen.
+        let h = rect.height();
+        let portrait = rect.width() < h * 1.2;
+        let region = |x0, y0, x1, y1| Rect::from_min_max(rect.lerp_inside(vec2(x0, y0)), rect.lerp_inside(vec2(x1, y1)));
         let safe = rect.shrink2(vec2(rect.width() * 0.02, rect.height() * 0.03));
-        let (c, s) = stage::deck_on(stage::trim_inside(fit.rect(art.deck), safe), art.deck_sy);
-        if scene == Scene::Karaoke {
-            // The spotlight's spill on the table.
-            stage::glow(&painter, c + vec2(0.2 * s, 0.0), vec2(s * 1.9, s * 0.9), draw::rgb([1.0, 0.85, 0.6], 0.08));
-        }
-        let real = if scene == Scene::Cafe { self.scene_art.real_deck.get(ui.ctx()) } else { None };
-        match real {
-            Some(tex) if tex.len() == 3 => stage::draw_real_deck(&painter, stage::trim_inside(fit.rect(art.deck), safe), &self.deck, &tex, label, scene.deck_style().accent),
-            _ => stage::draw_deck(&painter, c, s, art.deck_sy, &self.deck, &scene.deck_style(), label, t, grid),
+        let painted_deck = fit.rect(art.deck);
+        let deck_r = if scene == Scene::Karaoke {
+            painted_deck
+        } else if portrait {
+            region(0.13, 0.76, 0.87, 0.94)
+        } else {
+            stage::trim_inside(painted_deck, safe)
+        };
+        let (c, s) = stage::deck_on(deck_r, art.deck_sy);
+        // Karaoke's deck belongs on the painted table. Cropping the table
+        // away should not relocate the deck somewhere else in the room.
+        let show_deck = scene != Scene::Karaoke || rect.contains_rect(deck_r);
+        if show_deck {
+            if scene == Scene::Karaoke {
+                stage::glow(&painter, c + vec2(0.2 * s, 0.0), vec2(s * 1.7, s * 0.65), draw::rgb([1.0, 0.85, 0.6], 0.045));
+            }
+            let real = if scene == Scene::Cafe { self.scene_art.real_deck.get(ui.ctx()) } else { None };
+            match real {
+                Some(tex) if tex.len() == 3 => stage::draw_real_deck(&painter, deck_r, &self.deck, &tex, label, scene.deck_style().accent),
+                _ => stage::draw_deck(&painter, c, s, art.deck_sy, &self.deck, &scene.deck_style(), label, t, grid, None),
+            }
         }
 
-        let mut col = stage::keep_inside(fit.rect(art.text), safe);
-        let h = rect.height();
+        let mut col = if portrait { region(0.08, 0.32, 0.92, 0.72) } else { stage::keep_inside(fit.rect(art.text), safe) };
         // On cropped screens the lyrics stop above the deck instead of running into it.
         let deck_top = c.y - (1.3 * art.deck_sy + 0.35 * (1.0 - art.deck_sy * art.deck_sy).sqrt()) * s;
-        if col.right() > c.x - 1.3 * s && col.left() < c.x + 1.75 * s {
+        if show_deck && !portrait && col.right() > c.x - 1.3 * s && col.left() < c.x + 1.75 * s {
             col.max.y = col.max.y.min(deck_top - h * 0.02).max(col.min.y + h * 0.2);
         }
+        let clock_r = if portrait {
+            region(0.10, 0.10, 0.90, 0.28)
+        } else {
+            match scene {
+                Scene::Cafe => {
+                    let clock = Rect::from_min_max(col.min, pos2(col.right(), col.top() + h * 0.21));
+                    col.min.y = clock.bottom() + h * 0.036;
+                    clock
+                }
+                Scene::Karaoke => region(0.062, 0.12, 0.264, 0.425),
+                Scene::Home => {
+                    col.min.x = col.left() + col.width() * 0.43;
+                    let clock = region(0.286, 0.15, 0.452, 0.51);
+                    stage::keep_inside(clock.translate(vec2(col.left() - clock.right() - h * 0.02, 0.0)), safe)
+                }
+                Scene::Night | Scene::Minimalist => unreachable!("procedural scene has no painting"),
+            }
+        };
+        let clock_pad = h * 0.012;
+        let panel = clock_r.expand(clock_pad);
+        let fill = draw::rgb(look.bg_top, if scene == Scene::Cafe { 0.82 } else { 0.76 });
+        let radius = if scene == Scene::Home { 0.0 } else { clock_pad * 0.65 };
+        painter.rect_filled(panel, radius, fill);
+        painter.rect_stroke(panel, radius, Stroke::new(1.0, draw::rgb(look.accent, 0.23)), egui::StrokeKind::Inside);
+        self.stage_clock(&painter, clock_r, scene, look, es, portrait || scene == Scene::Cafe);
+
         let mood = if art.pixels > 0.0 { FontMood::Pixel } else { self.mood() };
         let fs = self.settings.font_scale;
         match scene {
@@ -1440,7 +1594,7 @@ impl LyricApp {
                 let area = Rect::from_min_max(pos2(col.left(), y), pos2(col.right(), col.bottom() - h * 0.07));
                 let style = LyricsStyle { font_size: h * 0.034 * fs, gap: h * 0.018, center: false, anchor: 0.28, shadow: false, halo: false, karaoke: self.settings.karaoke, mood, rest: None };
                 self.lyrics_area_in(ui, area, &style, look);
-                self.stage_progress(&painter, Rect::from_min_max(pos2(col.left(), col.bottom() - h * 0.03), col.right_bottom()), look);
+                self.stage_progress(&painter, Rect::from_min_max(pos2(col.left(), col.bottom() - h * 0.03), col.right_bottom()), look, 0.0, draw::semibold());
             }
             Scene::Karaoke => {
                 // Quiet title in gold small caps; the lyrics take the spotlight.
@@ -1462,8 +1616,52 @@ impl LyricApp {
                 let style = LyricsStyle { font_size: h * 0.036 * fs, gap: h * 0.016, center: true, anchor: 0.42, shadow: true, halo: false, karaoke: self.settings.karaoke, mood, rest: None };
                 self.lyrics_area_in(ui, area, &style, look);
             }
-            Scene::Night => {}
+            Scene::Night | Scene::Minimalist => {}
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ui_stage_minimalist(&mut self, ui: &mut Ui, rect: Rect, look: &Look, label: Option<&stage::Label>, t: f32, title: &str, artist: &str, es: bool) {
+        let painter = ui.painter().clone();
+        let h = rect.height();
+        let portrait = rect.width() < h * 1.2;
+        let region = |x0, y0, x1, y1| Rect::from_min_max(rect.lerp_inside(vec2(x0, y0)), rect.lerp_inside(vec2(x1, y1)));
+        stage::draft_paper(&painter, rect, look);
+
+        let (clock, deck, col, bar) = if portrait {
+            (
+                region(0.10, 0.10, 0.90, 0.27),
+                region(0.22, 0.66, 0.78, 0.88),
+                region(0.10, 0.31, 0.90, 0.64),
+                region(0.10, 0.90, 0.90, 0.93),
+            )
+        } else {
+            (
+                region(0.082, 0.13, 0.322, 0.51),
+                region(0.070, 0.57, 0.334, 0.89),
+                region(0.41, 0.17, 0.91, 0.80),
+                region(0.41, 0.85, 0.91, 0.88),
+            )
+        };
+        self.stage_clock(&painter, clock, Scene::Minimalist, look, es, portrait);
+        let (center, scale) = stage::deck_fit(deck, 1.0);
+        let deck_painter = painter.with_clip_rect(deck.expand(h * 0.012));
+        stage::draw_deck(&deck_painter, center, scale, 1.0, &self.deck, &stage::DeckStyle::draft(look), label, t, None, None);
+
+        let title = Text::new(h * 0.046, draw::semibold()).truncate(col.width()).layout(&painter, title);
+        draw::paint(&painter, col.min, &title, look.ink(0.96));
+        let artist = Text::new(h * 0.019, egui::FontFamily::Monospace).truncate(col.width()).layout(&painter, artist);
+        let artist_y = col.top() + title.size().y + h * 0.008;
+        draw::paint(&painter, pos2(col.left(), artist_y), &artist, draw::rgb(look.accent, 0.93));
+        let rule_y = artist_y + artist.size().y + h * 0.025;
+        painter.line_segment([pos2(col.left(), rule_y), pos2(col.right(), rule_y)], Stroke::new(1.0, draw::rgb(look.accent, 0.55)));
+        let area = Rect::from_min_max(pos2(col.left(), rule_y + h * 0.025), col.max);
+        let style = LyricsStyle {
+            font_size: h * 0.038 * self.settings.font_scale, gap: h * 0.018, center: false, anchor: 0.37,
+            shadow: false, halo: false, karaoke: self.settings.karaoke, mood: FontMood::Clean, rest: None,
+        };
+        self.lyrics_area_in(ui, area, &style, look);
+        self.stage_progress(&painter, bar, look, 0.0, draw::semibold());
     }
 
     /// The song as a SoundCloud-style waveform (louder choruses, quiet
@@ -1531,20 +1729,36 @@ impl LyricApp {
         }
     }
 
-    /// Thin song progress bar with times on both ends.
-    fn stage_progress(&self, painter: &Painter, r: Rect, look: &Look) {
+    /// Song progress with times at both ends and an optional serpentine path.
+    fn stage_progress(&self, painter: &Painter, r: Rect, look: &Look, wave_height: f32, family: egui::FontFamily) {
         let (pos, dur) = match &self.now {
             Some(n) => (self.clock.now(), n.track.duration_ms as f64),
             None => (0.0, 0.0),
         };
-        let tl = Text::new(r.height() * 0.5, draw::semibold()).layout(painter, fmt_time(pos));
-        let tr = Text::new(r.height() * 0.5, draw::semibold()).layout(painter, fmt_time(dur));
+        let tl = Text::new(r.height() * 0.5, family.clone()).layout(painter, fmt_time(pos));
+        let tr = Text::new(r.height() * 0.5, family).layout(painter, fmt_time(dur));
         let cy = r.center().y;
         draw::paint(painter, pos2(r.left(), cy - tl.size().y / 2.0), &tl, look.ink(0.5));
         draw::paint(painter, pos2(r.right() - tr.size().x, cy - tr.size().y / 2.0), &tr, look.ink(0.5));
         let bar = Rect::from_min_max(pos2(r.left() + tl.size().x + 14.0, cy - 1.5), pos2(r.right() - tr.size().x - 14.0, cy + 1.5));
+        if bar.width() <= 0.0 {
+            return;
+        }
+        let progress = self.song_progress();
+        if wave_height > 0.0 {
+            let point = |u: f32| {
+                pos2(bar.left() + bar.width() * u, cy + wave_height * (5.0 * std::f32::consts::PI * u).sin())
+            };
+            let path = |end: f32| (0..=64).map(|i| point(end * i as f32 / 64.0)).collect();
+            painter.add(egui::Shape::line(path(1.0), Stroke::new(1.8, look.ink(0.20))));
+            if progress > 0.0 {
+                painter.add(egui::Shape::line(path(progress), Stroke::new(1.8, draw::rgb(look.accent, 0.78))));
+            }
+            painter.circle_filled(point(progress), 3.0, draw::rgb(look.accent, 0.9));
+            return;
+        }
         painter.rect_filled(bar, 2.0, look.ink(0.14));
-        let fx = bar.left() + bar.width() * self.song_progress();
+        let fx = bar.left() + bar.width() * progress;
         painter.rect_filled(Rect::from_min_max(bar.min, pos2(fx, bar.bottom())), 2.0, draw::rgb(look.accent, 0.95));
         painter.circle_filled(pos2(fx, cy), 4.5, draw::rgb(look.accent, 1.0));
     }
@@ -1679,6 +1893,7 @@ impl LyricApp {
     /// Top bar (song, scenes, exit) and transport; fades out when the mouse rests.
     fn stage_chrome(&mut self, ui: &mut Ui, rect: Rect, look: &Look, es: bool) {
         let ctx = ui.ctx().clone();
+        let family = if self.settings.scene == Scene::Night { self.mood().family() } else { draw::semibold() };
         if ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_pressed()) {
             self.stage_moved = Instant::now();
         }
@@ -1693,27 +1908,53 @@ impl LyricApp {
         let shade = if look.is_light() { draw::rgb(look.bg_top, 0.92 * a) } else { draw::black(0.55 * a) };
         stage::vgrad(&painter, Rect::from_min_size(rect.min, vec2(rect.width(), 84.0)), shade, Color32::TRANSPARENT);
 
-        draw::logo_mark(&painter, Rect::from_center_size(rect.left_top() + vec2(36.0, 34.0), vec2(22.0, 22.0)), look);
-        let cap = Text::new(11.0, draw::semibold()).spacing(1.6).layout(&painter, if es { "KARALUME  ·  TOCADISCOS" } else { "KARALUME  ·  TURNTABLE" });
-        draw::paint(&painter, rect.left_top() + vec2(54.0, 34.0 - cap.size().y / 2.0), &cap, look.ink(0.7 * a));
+        if rect.width() >= 500.0 {
+            draw::logo_mark(&painter, Rect::from_center_size(rect.left_top() + vec2(36.0, 34.0), vec2(22.0, 22.0)), look);
+            let cap = Text::new(11.0, family.clone()).spacing(1.6).layout(&painter, if es { "KARALUME  ·  TOCADISCOS" } else { "KARALUME  ·  TURNTABLE" });
+            draw::paint(&painter, rect.left_top() + vec2(54.0, 34.0 - cap.size().y / 2.0), &cap, look.ink(0.7 * a));
+        }
 
         if a < 0.6 {
             return; // Fading out: visible but not clickable.
         }
-        let bs = 34.0;
-        let mut x = rect.right() - 24.0 - bs;
+        let compact = rect.width() < 940.0;
+        let narrow = rect.width() < 380.0;
+        let bs = if narrow { 25.0 } else { 34.0 };
+        let mut x = rect.right() - if compact { 12.0 } else { 24.0 } - bs;
         let y = 17.0 + rect.top();
         if icon_button(ui, Rect::from_min_size(pos2(x, y), vec2(bs, bs)), "stage-exit", if es { "Salir de pantalla completa (Esc)" } else { "Exit fullscreen (Esc)" }, Icon::ToPlayer, ink, a).clicked() {
             self.set_stage(&ctx, false);
             return;
         }
+        if self.settings.scene == Scene::Minimalist {
+            x -= bs + 3.0;
+            let tip = match (es, self.settings.minimalist_dark) {
+                (true, false) => "Cambiar a modo oscuro",
+                (true, true) => "Cambiar a modo claro",
+                (false, false) => "Switch to dark mode",
+                (false, true) => "Switch to light mode",
+            };
+            let appearance = Rect::from_min_size(pos2(x, y), vec2(bs, bs));
+            if icon_button(ui, appearance, "minimalist-appearance", tip, Icon::Opacity, ink, a).clicked() {
+                self.settings.minimalist_dark = !self.settings.minimalist_dark;
+                ctx.request_repaint();
+            }
+        }
         x -= 14.0;
-        for sc in Scene::ALL.iter().rev() {
-            let g = Text::new(13.5, draw::semibold()).layout(&painter, sc.name(es));
-            let pw = g.size().x + 28.0;
+        let current = [self.settings.scene];
+        let scene_buttons = if compact { &current[..] } else { &Scene::ALL[..] };
+        for sc in scene_buttons.iter().rev() {
+            let g = Text::new(if narrow { 12.0 } else { 13.5 }, family.clone()).layout(&painter, sc.name(es));
+            let pw = g.size().x + if narrow { 16.0 } else { 28.0 };
             x -= pw;
             let r = Rect::from_min_size(pos2(x, y), vec2(pw, bs));
-            let resp = ui.interact(r, Id::unique(("scene", sc.name(false))), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if es { "Escena (V)" } else { "Scene (V)" });
+            let tip = match (compact, es) {
+                (true, true) => "Siguiente escena (V)",
+                (true, false) => "Next scene (V)",
+                (false, true) => "Escena (V)",
+                (false, false) => "Scene (V)",
+            };
+            let resp = ui.interact(r, Id::unique(("scene", sc.name(false))), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
             let hv = ctx.animate_bool_with_time(resp.id, resp.hovered(), 0.12);
             let on = self.settings.scene == *sc;
             let (fill, text) = if on {
@@ -1724,7 +1965,7 @@ impl LyricApp {
             painter.rect_filled(r, bs / 2.0, fill);
             draw::paint(&painter, r.center() - g.size() / 2.0, &g, text);
             if resp.clicked() {
-                self.settings.scene = *sc;
+                self.settings.scene = if compact { sc.next() } else { *sc };
             }
             x -= 8.0;
         }
@@ -1959,12 +2200,8 @@ impl eframe::App for LyricApp {
             Mode::Player => self.ui_player(ui, rect),
             Mode::Widget => self.ui_widget(ui, rect),
         };
-        if self.settings.mode == Mode::Player && !self.show_panel && !self.asking_update {
-            self.update_pill(ui, rect);
-        }
         self.update_prompt(ui, rect);
-        let lava_visible = self.look.lava > 0.01
-            && (self.settings.mode == Mode::Player || self.settings.widget_opacity > 0.0);
+        let lava_visible = self.look.lava > 0.01;
         self.fps_readout(ui, rect);
         self.next_frame(ui.ctx(), animating || self.clock.playing || lava_visible);
     }
@@ -1996,7 +2233,8 @@ struct View<'a> {
     key: &'a str,
 }
 
-fn draw_lyrics(ui: &Ui, area: Rect, v: &View, style: &LyricsStyle, look: &Look, scroll: &mut f32, dt: f32) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn draw_lyrics(ui: &Ui, area: Rect, v: &View, style: &LyricsStyle, look: &Look, scroll: &mut f32, dt: f32, supporting_font: &egui::FontFamily) -> bool {
     let lines = v.lines;
     if lines.is_empty() {
         return false;
@@ -2023,12 +2261,12 @@ fn draw_lyrics(ui: &Ui, area: Rect, v: &View, style: &LyricsStyle, look: &Look, 
             t.layout(&painter, text.clone())
         })
         .collect();
-    // Pronunciation subtitles sit under their line in a small, plain font.
+    // Pronunciation subtitles sit under their line at a smaller size.
     let sub_size = (size * 0.5).max(11.0);
     let subs: Vec<Option<Arc<egui::Galley>>> = (0..lines.len())
         .map(|i| {
             let text = v.roman.get(i)?.as_ref()?;
-            let mut t = Text::new(sub_size, draw::semibold()).wrap(area.width());
+            let mut t = Text::new(sub_size, supporting_font.clone()).wrap(area.width());
             if style.center {
                 t = t.center();
             }
@@ -2140,7 +2378,7 @@ fn draw_lyrics(ui: &Ui, area: Rect, v: &View, style: &LyricsStyle, look: &Look, 
                         pos: sub_pos,
                         galley: sub,
                         text: "",
-                        font: egui::FontId::new(sub_size, draw::semibold()),
+                        font: egui::FontId::new(sub_size, supporting_font.clone()),
                         spacing: 0.0,
                         wrap: area.width(),
                         center: style.center,
@@ -2268,6 +2506,12 @@ fn hash_bytes(b: &[u8]) -> u64 {
 fn fmt_time(ms: f64) -> String {
     let s = (ms / 1000.0).max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn local_clock_text() -> String {
+    let prefs = crate::clock::prefs(crate::guide::system_is_spanish());
+    let (time, period) = crate::clock::time_text(&crate::clock::now(), prefs.h24);
+    if period.is_empty() { time } else { format!("{time} {period}") }
 }
 
 fn short(e: &str) -> String {

@@ -105,6 +105,9 @@ Other fonts the app shows (Segoe UI, Georgia, Impact, Ink Free, Century Gothic, 
 
 The painted and pixel-art backgrounds of the fullscreen turntable scenes (`assets/scenes/*.jpg`, `assets/scenes/*.png`) were generated for Karalume with ElevenLabs image generation (GPT Image 2.6), and the café's photographic turntable (`assets/scenes/*-real*.webp`) and the night's Moon (`assets/scenes/moon.webp`) with ElevenLabs image generation (Seedream 5.5), under the publisher's ElevenLabs subscription, and are distributed as part of Karalume.
 
+The night canopy (`assets/scenes/night-canopy.webp`) was generated for Karalume with OpenAI ImageGen.
+The night turntable chassis (`assets/scenes/night-turntable.webp`) was generated for Karalume with ElevenLabs image generation (GPT Image 2.5 Sunburst).
+
 ## Rust libraries
 
 The Rust libraries compiled into Karalume are under permissive licenses: MIT, Apache-2.0, ISC, Zlib, BSD, Unicode-3.0, BSL-1.0, CDLA-Permissive-2.0. Where a crate offers a choice of licenses, Karalume uses it under MIT or Apache-2.0.

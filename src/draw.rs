@@ -97,11 +97,6 @@ pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
-/// Segoe UI Light where available (the night clock's digits).
-pub fn thin() -> FontFamily {
-    FontFamily::Name("thin".into())
-}
-
 pub struct Text {
     pub size: f32,
     pub family: FontFamily,
